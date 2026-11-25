@@ -216,6 +216,12 @@ requires environment-owned headroom/admission checks; it does not reserve resour
 | `disposable` | Bounded per-Pod emptyDir; no PVC | Backing-store Pod replacement loses state; never a durability result |
 | `existing-claim` | Only explicit `storage.claims.{postgres,vault,provisionState}` references (optional `primerResults`) | Requires operator-owned, unshared claims and storage qualification |
 
+`postgresDataChecksums` (null, true or false) sets `POSTGRES_INITDB_ARGS=--data-checksums` on PostgreSQL.
+null is on for lab and capacity renders (`profile: 'existing-capacity'` or `labMetrics.enabled`) and off for
+the standard render, which is unchanged. It takes effect only at initdb: an existing or restored data
+directory keeps the setting it was created with. The inventory records the effective choice and its basis.
+Whether production enables checksums, at a small CPU cost per page read, is a separate deployment decision.
+
 `profile: 'existing-capacity'` refuses dynamic storage and public Services. Its gate also rejects
 provider-resource manifests, hostPath and unbounded emptyDirs. It cannot prove actual node headroom,
 autoscaling behavior, registry allowance, transfer cost or policy enforcement. Lane E owns those

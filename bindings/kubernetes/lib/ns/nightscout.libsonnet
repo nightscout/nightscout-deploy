@@ -93,6 +93,12 @@
     // Extra environment rows per application role (api, evaluator, realtime, tenant-admin),
     // appended after the binding's own rows: diagnostics and profiling switches only.
     roleEnv: {},
+    // PostgreSQL data checksums at initdb (decision fixture-data-checksums, 2026-11-25): storage corruption is then
+    // detected by PostgreSQL when it reads a page. null: on for lab and capacity renders (profile
+    // 'existing-capacity' or labMetrics enabled), off otherwise, so the standard (production) render is unchanged.
+    // true/false is the operator's explicit choice. initdb alone reads it: an existing or restored data directory
+    // keeps the setting it was created with.
+    postgresDataChecksums: null,
     // PostgreSQL server settings passed as -c name=value (sorted), e.g. shared_buffers for a large
     // tenant count; empty keeps the image defaults.
     postgresSettings: {},
@@ -162,6 +168,13 @@
       nodeSelector: n.nodeSelector,
       tolerations: shared + [{ key: n.taint.key, operator: 'Equal', value: n.taint.value, effect: 'NoSchedule' }],
     },
+
+  // The effective data-checksum choice and where it came from.
+  postgresDataChecksums(c)::
+    assert c.postgresDataChecksums == null || std.isBoolean(c.postgresDataChecksums) : 'postgresDataChecksums must be null, true or false';
+    local lab = c.profile == 'existing-capacity' || (import 'lab-metrics.libsonnet').enabled(c);
+    if c.postgresDataChecksums != null then { enabled: c.postgresDataChecksums, basis: 'authored' }
+    else { enabled: lab, basis: if lab then 'lab-or-capacity-default' else 'standard-default' },
 
   raw(overrides):: {
     local c = std.mergePatch($.defaults, overrides),
@@ -363,7 +376,7 @@
                   { name: 'POSTGRES_PASSWORD_FILE', value: '/run/secrets/postgres-password' },
                   // A fresh volume carries lost+found; initdb needs an empty directory.
                   { name: 'PGDATA', value: '/var/lib/postgresql/data/pgdata' },
-                ],
+                ] + (if $.postgresDataChecksums(c).enabled then [{ name: 'POSTGRES_INITDB_ARGS', value: '--data-checksums' }] else []),
                 ports: [{ name: 'pg', containerPort: 5432 }],
                 readinessProbe: { exec: { command: ['pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'postgres'] }, periodSeconds: 2, timeoutSeconds: 2, failureThreshold: 30 },
                 volumeMounts: [
@@ -929,6 +942,7 @@
         images: c.images,
         [if (import 'lab-metrics.libsonnet').enabled(c) then 'labMetrics']: { enabled: true, images: (import 'lab-metrics.libsonnet').settings(c).images },
         profile: c.profile,
+        postgresDataChecksums: $.postgresDataChecksums(c),
         apiReplicas: c.apiReplicas,
         inputTransport: c.inputTransport,
         [if (import 'edge-configuration.libsonnet').selected(c.edge) then 'edgeConfiguration']: (import 'edge-configuration.libsonnet').record(c.edge),

@@ -314,6 +314,17 @@ function checks (all, inventory, composeDir, envMain) {
     }
   });
 
+  run('postgres-data-checksums', fail => {
+    // Decision fixture-data-checksums: the rendered initdb argument follows the inventory's effective choice.
+    const choice=inventory.postgresDataChecksums;
+    if(!choice||typeof choice.enabled!=='boolean')return fail('inventory lacks postgresDataChecksums');
+    const pg=workloads.find(w=>w.kind==='StatefulSet'&&w.metadata.name==='postgres');
+    const env=(podSpec(pg).containers.find(c=>c.name==='postgres').env||[]).filter(e=>e.name==='POSTGRES_INITDB_ARGS');
+    const on=env.length===1&&env[0].value==='--data-checksums';
+    if(on!==choice.enabled||(!on&&env.length))fail('postgres initdb arguments do not match postgresDataChecksums '+JSON.stringify(choice));
+    if(inventory.profile==='existing-capacity'&&!choice.enabled&&choice.basis!=='authored')fail('existing-capacity render without data checksums');
+  });
+
   run('provision-boundary', fail => {
     // Secrets flow in, never out (decision provisioning-secrets-in): the provision Job consumes
     // seeded credentials, holds nothing for export, and no workload waits for an acknowledgement.
