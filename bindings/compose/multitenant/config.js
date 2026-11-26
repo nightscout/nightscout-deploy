@@ -15,10 +15,21 @@ function nativeSelection(prefix = 'nsdemo') {
   const settings = require('../../lib/server/serve/deployment-settings');
   return settings.nativeSelection(settings.layout({ NS_PG_PREFIX: prefix }));
 }
-function catalogues() {
+// Lean clinical storage (core increment 2): one explicitly named installation key schema shared by
+// entries and treatments (NS_STORAGE_KEYS_NAMESPACE). Unset keeps the document-backed catalogues.
+function storageKeysNamespace(env = process.env) {
+  const value = env.NS_STORAGE_KEYS_NAMESPACE;
+  if (value === undefined || value === '') return undefined;
+  quote(value);
+  return value;
+}
+const LEAN = Object.freeze(['entries','treatments']);
+function catalogues(env = process.env) {
   const domains = require('../../lib/server/serve/postgres-domains');
   const successors = require('../../lib/server/tenant-socket-order-port').catalogues;
-  return {...Object.fromEntries([...clinical,'settings'].map(name => [name,successors[name] || domains.get(name).catalogue])),
+  const keys = storageKeysNamespace(env) && require('../../lib/storage/lean-storage-keys');
+  const pick = name => keys && LEAN.includes(name) ? keys.domainCatalogue(name) : successors[name] || domains.get(name).catalogue;
+  return {...Object.fromEntries([...clinical,'settings'].map(name => [name,pick(name)])),
     authorization:require('../../lib/tenant-authorization/postgres-candidate.json'), secrets:require('../../lib/secrets/postgres-candidate.json'),
     legacy:require('../../lib/secrets/legacy-credentials-candidate.json'), access:require('../../lib/tenant-authorization/access-candidate.json'),
     clock:require('../../migrations/candidates/postgres-write-clock-v1.json'), rt_checkpoint:require('../../migrations/candidates/postgres-realtime-output-v2.json'),
@@ -31,12 +42,19 @@ function catalogues() {
     subject_policy:require('../../lib/subject-policy/postgres-candidate.json'),
     owner_configuration:require('../../lib/tenant-settings/owner-authority-candidate.json')};
 }
-function layout(prefix = 'nsdemo') {
+function layout(prefix = 'nsdemo', env = process.env) {
   quote(prefix);
   if (prefix.length > 24) throw new TypeError('Deployment prefix too long');
   const names = ['api','readiness','realtime','evaluator','alarm','suppression','outbox','owner_writer','owner_reader','owner_credentials','owner_settings','root_writer','operator','provisioner','display_reader','activity_reader','ownership_operator','connector_writer','management_issuer','ui_registry',
     ...serviceRoles.map(name=>'lifetime_'+name.replace('-','_'))];
-  return {prefix,owner:prefix+'_owner',managementAuthorityOwner:prefix+'_management_authority',namespaces:Object.fromEntries(Object.keys(catalogues()).map(name=>[name,prefix+'_'+name])),
+  const namespaces = Object.fromEntries(Object.keys(catalogues(env)).map(name=>[name,prefix+'_'+name]));
+  const keys = storageKeysNamespace(env);
+  if (keys !== undefined) {
+    // Core deployment-settings.layout applies the same checks to the serving roles' value.
+    if (Object.values(namespaces).includes(keys)) throw new TypeError('NS_STORAGE_KEYS_NAMESPACE must identify a separate schema');
+    namespaces.storageKeys = keys;
+  }
+  return {prefix,owner:prefix+'_owner',managementAuthorityOwner:prefix+'_management_authority',namespaces,
     roles:Object.fromEntries(names.map(name=>[name,prefix+'_'+name])),mount:prefix+'_transit'};
 }
 const { insertionGrants, grants } = require('../../lib/server/ordinary-deployment-grants');
@@ -54,4 +72,4 @@ function lifecycle(l) {
   return {namespaces:Object.fromEntries(Object.entries(l.namespaces).filter(([name])=>!['control','registry','pool'].includes(name)).map(([name,namespace])=>[aliases[name]||name,namespace])),
     catalogues:Object.entries(tables).map(([name,tables])=>({kind:aliases[name]||name,candidate:selected[name],tables,secrets:name==='secrets'?['secret_records']:[]}))};
 }
-module.exports={A,B,subject,tenantCount,tenantIds,tenantAlias,clinical,ordered,serviceRoles,quote,nativeSelection,catalogues,layout,insertionGrants,grants,lifecycle};
+module.exports={A,B,subject,tenantCount,tenantIds,tenantAlias,clinical,ordered,serviceRoles,quote,nativeSelection,storageKeysNamespace,catalogues,layout,insertionGrants,grants,lifecycle};

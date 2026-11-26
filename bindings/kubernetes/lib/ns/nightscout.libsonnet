@@ -93,6 +93,10 @@
     // Extra environment rows per application role (api, evaluator, realtime, tenant-admin),
     // appended after the binding's own rows: diagnostics and profiling switches only.
     roleEnv: {},
+    // Lean clinical storage (core increment 2): the explicitly named installation key schema shared by
+    // entries and treatments. null keeps the document-backed catalogues; a name is passed to the
+    // bootstrap and to the api and evaluator as NS_STORAGE_KEYS_NAMESPACE.
+    storageKeysNamespace: null,
     // PostgreSQL data checksums at initdb (decision fixture-data-checksums, 2026-11-25): storage corruption is then
     // detected by PostgreSQL when it reads a page. null: on for lab and capacity renders (profile
     // 'existing-capacity' or labMetrics enabled), off otherwise, so the standard (production) render is unchanged.
@@ -760,7 +764,9 @@
                   { name: 'NS_POSTGRES_DATABASE', value: 'nightscout_compose_test' },
                   { name: 'NS_POSTGRES_PASSWORD_FILE', value: '/run/secrets/postgres-password' },
                   { name: 'NS_CREDENTIALS_DIR', value: '/run/ns-credentials' },
-                ]),
+                ] + (if c.storageKeysNamespace == null then [] else [
+                  { name: 'NS_STORAGE_KEYS_NAMESPACE', value: c.storageKeysNamespace },
+                ])),
               ],
               containers: [
                 step('vault-kubernetes-auth', ['node', '/run/ns-overlay/vault-kubernetes-auth.js', 'provision'], [

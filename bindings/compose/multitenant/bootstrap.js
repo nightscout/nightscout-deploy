@@ -149,7 +149,7 @@ async function bootstrap(options) {
     await migrate(admin,pg,l,allCatalogues,true,options);
     const managementGrants=require('../../lib/management-sessions/authority').grants({namespaces:{registry:l.namespaces.registry,authorization:l.namespaces.authorization,access:l.namespaces.access,control:l.namespaces.control},issuer:l.roles.management_issuer,authorityOwner:l.managementAuthorityOwner});
     for(const sql of [...managementGrants.authorityOwner,...managementGrants.issuer])await admin.query(sql);
-    const settings = require('../../lib/server/serve/deployment-settings').evaluator({NS_PG_PREFIX:l.prefix});
+    const settings = require('../../lib/server/serve/deployment-settings').evaluator({NS_PG_PREFIX:l.prefix,...(l.namespaces.storageKeys?{NS_STORAGE_KEYS_NAMESPACE:l.namespaces.storageKeys}:{})});
     const installOutput = require('./output-grants').outputGrants({layout:l,consumer:settings.consumer});
     await installOutput(admin);
     // S1's ordinary API write-clock transaction updates the existing tenant-bound work row.
@@ -169,10 +169,16 @@ async function bootstrap(options) {
 // Objects a migration adds are handed to the catalogue owner; existing owners are left alone.
 async function migrate(admin,pg,l,catalogues,fresh,{migrationStatementTimeoutMs:statementTimeoutMs,indexBuildTimeoutMs}){
   const q=plan.quote,{run}=require('../../lib/migrations/postgres');
-  for(const [kind,catalogue]of Object.entries(catalogues)){
+  // Lean clinical storage: the shared installation key catalogue goes in first, in its own schema,
+  // and every lean domain install names it (core lib/migrations/catalogue.js checkStorageBinding).
+  const storageKeys=l.namespaces.storageKeys;
+  const lean=storageKeys?new Set(['entries','treatments']):new Set();
+  const ordered=storageKeys?[['storageKeys',require('../../lib/storage/lean-storage-keys').catalogue],...Object.entries(catalogues)]:Object.entries(catalogues);
+  for(const [kind,catalogue]of ordered){
     const namespace=l.namespaces[kind];
     if(fresh)await admin.query('CREATE SCHEMA '+q(namespace));
-    await run('up',{direct:true,connectionString:pg.toString(),namespace,catalogue,statementTimeoutMs,indexBuildTimeoutMs});
+    await run('up',{direct:true,connectionString:pg.toString(),namespace,catalogue,statementTimeoutMs,indexBuildTimeoutMs,
+      ...(lean.has(kind)?{storageKeysNamespace:storageKeys}:{})});
     // Readiness requires immutable catalogue owners without LOGIN/bypass.
     const tables=await admin.query('SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname=$1 AND tableowner=current_user',[namespace]);
     for(const row of tables.rows)await admin.query('ALTER TABLE '+q(namespace)+'.'+q(row.tablename)+' OWNER TO '+q(l.owner));
