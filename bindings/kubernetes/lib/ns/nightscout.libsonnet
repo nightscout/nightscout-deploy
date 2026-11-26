@@ -949,6 +949,7 @@
         [if (import 'lab-metrics.libsonnet').enabled(c) then 'labMetrics']: { enabled: true, images: (import 'lab-metrics.libsonnet').settings(c).images },
         profile: c.profile,
         postgresDataChecksums: $.postgresDataChecksums(c),
+        [if c.storageKeysNamespace != null then 'storageKeysNamespace']: c.storageKeysNamespace,
         apiReplicas: c.apiReplicas,
         inputTransport: c.inputTransport,
         [if (import 'edge-configuration.libsonnet').selected(c.edge) then 'edgeConfiguration']: (import 'edge-configuration.libsonnet').record(c.edge),
