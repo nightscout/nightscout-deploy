@@ -186,6 +186,13 @@ async function migrate(admin,pg,l,catalogues,fresh,{migrationStatementTimeoutMs:
     // preserves exact argument signatures.
     const functions=await admin.query('SELECT p.oid::regprocedure::text AS signature FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=$1 AND pg_get_userbyid(p.proowner)=current_user',[namespace]);
     for(const row of functions.rows)await admin.query('ALTER FUNCTION '+row.signature+' OWNER TO '+q(l.owner));
+    if(lean.has(kind)){
+      // The security-invoker view and its backing heap use the same catalogue owner.
+      await admin.query('ALTER VIEW '+q(namespace)+'.'+q(kind)+' OWNER TO '+q(l.owner));
+      // The serving grants below name the lean helpers explicitly. Unrelated
+      // login roles must not inherit their default PUBLIC execute privilege.
+      await admin.query('REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA '+q(namespace)+' FROM PUBLIC');
+    }
     if(fresh)await admin.query('ALTER SCHEMA '+q(namespace)+' OWNER TO '+q(l.owner));
   }
   for(const sql of plan.grants(l,{nativeSelection:plan.nativeSelection(l.prefix)}))await admin.query(sql);
