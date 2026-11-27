@@ -19,5 +19,5 @@ Contract: `GET <controller internal listener>/v1/migration/routes` returns
 - An unknown hostname answers 404.
 
 Run: `NS_ROUTE_EDGE_CONTROLLER_URL=... NS_ROUTE_EDGE_MULTITENANT_URL=... node edge/route-edge/main.js`
-(optional `NS_ROUTE_EDGE_PORT`, `NS_ROUTE_EDGE_POLL_MS`, `NS_ROUTE_EDGE_CONTROLLER_TOKEN`). TLS terminates in
+(optional `NS_ROUTE_EDGE_PORT`, `NS_ROUTE_EDGE_POLL_MS`). TLS terminates in
 front of it, as with the binding's nginx. Test: `node --test edge/route-edge/route-edge.test.js`.

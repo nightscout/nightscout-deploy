@@ -44,7 +44,7 @@ function parseRoutes(body) {
 // A hostname's connections close only when its own target changed.
 const sameTarget = (a, b) => !!a && !!b && a.active === b.active && a.legacy === b.legacy;
 
-function create({ controllerUrl, multitenantUpstream, pollMs = 2000, pollTimeoutMs = 3000, token, changed, log = () => {} }) {
+function create({ controllerUrl, multitenantUpstream, pollMs = 2000, pollTimeoutMs = 3000, changed, log = () => {} }) {
   if (!controllerUrl || !multitenantUpstream) throw new TypeError('controllerUrl and multitenantUpstream required');
   const mt = new URL(multitenantUpstream).origin;
   const differs = changed || ((before, after) => !sameTarget(before, after));
@@ -69,7 +69,7 @@ function create({ controllerUrl, multitenantUpstream, pollMs = 2000, pollTimeout
   async function poll() {
     status.polls++;
     try {
-      const res = await fetch(controllerUrl, { headers: token ? { authorization: 'Bearer ' + token } : {}, signal: AbortSignal.timeout(pollTimeoutMs) });
+      const res = await fetch(controllerUrl, { signal: AbortSignal.timeout(pollTimeoutMs) });
       if (!res.ok) throw new Error('controller answered ' + res.status);
       const changedNow = apply(parseRoutes(await res.json()));
       status.lastError = null;
