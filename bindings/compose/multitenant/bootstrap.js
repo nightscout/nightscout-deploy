@@ -178,7 +178,8 @@ async function migrate(admin,pg,l,catalogues,fresh,{migrationStatementTimeoutMs:
     const namespace=l.namespaces[kind];
     if(fresh)await admin.query('CREATE SCHEMA '+q(namespace));
     await run('up',{direct:true,connectionString:pg.toString(),namespace,catalogue,statementTimeoutMs,indexBuildTimeoutMs,
-      ...(lean.has(kind)?{storageKeysNamespace:storageKeys}:{})});
+      // Core decides which catalogues need the keys namespace (lean domains, sealed device status); the key catalogue itself is never bound to it.
+      ...(storageKeys&&kind!=='storageKeys'?{storageKeysNamespace:storageKeys}:{})});
     // Readiness requires immutable catalogue owners without LOGIN/bypass.
     const tables=await admin.query('SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname=$1 AND tableowner=current_user',[namespace]);
     for(const row of tables.rows)await admin.query('ALTER TABLE '+q(namespace)+'.'+q(row.tablename)+' OWNER TO '+q(l.owner));
