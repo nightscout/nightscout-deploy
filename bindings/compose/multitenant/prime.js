@@ -19,6 +19,19 @@
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http'), crypto = require('node:crypto');
 const fail = code => Object.assign(new Error(code), { code });
 const BATCH = 100;
+// Refusals core documents as "retry the same request" (503, docs/tenant-registry.md): the
+// tenant id is the idempotency key. Only these are retried, at most ATTEMPTS sends per tenant.
+const RETRYABLE = new Set(['TENANT_PROVISION_FAILED', 'TENANT_PROVISION_VAULT_UNAVAILABLE']);
+const ATTEMPTS = 5;
+const backoffMs = attempt => Math.min(30000, 1000 * 2 ** (attempt - 1)) * (0.5 + Math.random() / 2);
+function pause(ms, signal) {
+  return new Promise(resolve => {
+    if (signal?.aborted) return resolve();
+    const timer = setTimeout(done, ms);
+    function done() { clearTimeout(timer); signal?.removeEventListener?.('abort', done); resolve(); }
+    signal?.addEventListener?.('abort', done, { once: true });
+  });
+}
 const credential = value => typeof value === 'string' && value.length > 0;
 const DEMO_PERMISSIONS = Object.freeze(['api:*:read', 'api:*:create,update,delete', 'notifications:*:ack']);
 
@@ -48,6 +61,7 @@ function diagnostic(error) {
   return { error: /^[A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.code : 'PRIMER_FAILED',
     ...(Number.isSafeInteger(error?.tenants) ? { tenants: error.tenants } : {}),
     ...(error?.codes && typeof error.codes === 'object' ? { codes: error.codes } : {}),
+    ...(error?.retried && typeof error.retried === 'object' ? { retried: error.retried } : {}),
     ...(error?.connectionCause ? { connectionCause: CONNECTION_CAUSES.has(error.connectionCause) ? error.connectionCause : 'UNCLASSIFIED' } : {}) };
 }
 function request(origin, route, { method = 'GET', body, headers = {}, timeoutMs = 600000, signal } = {}) {
@@ -86,12 +100,13 @@ async function withPrimerLock(directory, work) {
   }
 }
 function primeOptions(options = {}) {
-  if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(key => !['concurrency', 'maxTenants', 'tenantCount', 'signal'].includes(key))) throw fail('PRIMER_OPTIONS_INVALID');
+  if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(key => !['concurrency', 'maxTenants', 'tenantCount', 'signal', 'onRetried'].includes(key))) throw fail('PRIMER_OPTIONS_INVALID');
   const concurrency = options.concurrency === undefined ? 4 : options.concurrency;
   const maxTenants = options.maxTenants === undefined ? 100000 : options.maxTenants;
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32 || !Number.isSafeInteger(maxTenants) || maxTenants < 1 ||
-      (options.signal !== undefined && typeof options.signal?.aborted !== 'boolean')) throw fail('PRIMER_OPTIONS_INVALID');
-  return { concurrency, maxTenants, tenantCount: options.tenantCount, signal: options.signal };
+      (options.signal !== undefined && typeof options.signal?.aborted !== 'boolean') ||
+      (options.onRetried !== undefined && typeof options.onRetried !== 'function')) throw fail('PRIMER_OPTIONS_INVALID');
+  return { concurrency, maxTenants, tenantCount: options.tenantCount, signal: options.signal, onRetried: options.onRetried };
 }
 function seedOf(config, tenantCount) {
   if (config.seed && tenantCount !== undefined) throw fail('PRIMER_COUNT_CONFLICTS_WITH_SEED');
@@ -110,7 +125,7 @@ function readRoster(file) {
 
 // Provision every seed tenant not yet in the roster, at most `concurrency`
 // batch calls in flight, and save the roster after each batch.
-async function provisionOwned(config, directory, seed, { concurrency, maxTenants, signal }) {
+async function provisionOwned(config, directory, seed, { concurrency, maxTenants, signal, onRetried }) {
   const file = path.join(directory, 'tenants.json');
   const known = new Map(readRoster(file).tenants.map(row => [row.id, row]));
   const order = new Map(seed.map((spec, index) => [spec.id, index]));
@@ -122,39 +137,56 @@ async function provisionOwned(config, directory, seed, { concurrency, maxTenants
   const pending = seed.filter(spec => !known.has(spec.id)).slice(0, maxTenants);
   const batches = [];
   for (let index = 0; index < pending.length; index += BATCH) batches.push(pending.slice(index, index + BATCH));
-  const bootstrap = bootstrapFor(config), refused = {}, missing = [];
+  const bootstrap = bootstrapFor(config), refused = {}, missing = [], retried = {};
   const save = () => privateWrite(file, { version: 1, tenants: [...known.values()].sort((a, b) => (order.get(a.id) ?? -1) - (order.get(b.id) ?? -1)) });
+  const count = (into, code, n = 1) => { into[code] = (into[code] || 0) + n; };
   let cursor = 0, failure;
   const worker = async () => {
     while (!failure && cursor < batches.length) {
-      if (signal?.aborted) { failure ||= fail('PRIMER_CANCELLED'); return; }
-      const rows = batches[cursor++];
+      let rows = batches[cursor++];
       try {
-        const response = await request(config.adminOrigin, '/v1/tenants/batch', { method: 'POST', signal,
-          body: { tenants: rows.map(spec => ({ ...spec, bootstrap: spec.bootstrap || bootstrap })) } });
-        if (response.status !== 200 || !Array.isArray(response.body.results) || response.body.results.length !== rows.length) {
-          throw Object.assign(fail('PRIMER_PROVISION_FAILED'), /^[A-Z_]{1,80}$/.test(response.body?.code || '') ? { codes: { [response.body.code]: rows.length } } : {});
+        for (let attempt = 1; rows.length; attempt++) {
+          if (signal?.aborted) { failure ||= fail('PRIMER_CANCELLED'); return; }
+          const response = await request(config.adminOrigin, '/v1/tenants/batch', { method: 'POST', signal,
+            body: { tenants: rows.map(spec => ({ ...spec, bootstrap: spec.bootstrap || bootstrap })) } });
+          const again = [];
+          if (response.status !== 200 || !Array.isArray(response.body.results) || response.body.results.length !== rows.length) {
+            const code = /^[A-Z_]{1,80}$/.test(response.body?.code || '') ? response.body.code : undefined;
+            if (!(response.status === 503 && RETRYABLE.has(code) && attempt < ATTEMPTS)) {
+              throw Object.assign(fail('PRIMER_PROVISION_FAILED'), code ? { codes: { [code]: rows.length } } : {});
+            }
+            count(retried, code, rows.length); again.push(...rows);
+          } else {
+            response.body.results.forEach((row, index) => {
+              const spec = rows[index];
+              if (row.id !== spec.id) { count(refused, 'PRIMER_RESULT_ORDER'); return; }
+              const b = row.bootstrap, token = row.outcome === 'created' && credential(b?.accessToken) ? b.accessToken : undefined,
+                signed = ['created', 'existing'].includes(row.outcome) && credential(b?.jwt) && Number.isSafeInteger(b.jwtExpiresAt) ? b.jwt : undefined;
+              if (token || signed) {
+                known.set(spec.id, { id: spec.id, host: spec.hosts[0], hosts: spec.hosts, subject: b.subject, ...(token ? { dataToken: token } : {}),
+                  ...(signed ? { jwt: signed, jwtExpiresAt: b.jwtExpiresAt } : {}),
+                  ownerSubject: b.ownerSubject, ...(row.rootSecret ? { rootSecret: row.rootSecret } : {}) });
+              } else if (row.outcome === 'existing' || row.outcome === 'created') missing.push(spec.id);
+              else {
+                const code = /^[A-Z_]{1,80}$/.test(row.code || '') ? row.code : 'UNCLASSIFIED';
+                if (RETRYABLE.has(code) && attempt < ATTEMPTS) { count(retried, code); again.push(spec); } else count(refused, code);
+              }
+            });
+            save();
+          }
+          rows = again;
+          if (rows.length) await pause(backoffMs(attempt), signal);
         }
-        response.body.results.forEach((row, index) => {
-          const spec = rows[index];
-          if (row.id !== spec.id) { refused.PRIMER_RESULT_ORDER = (refused.PRIMER_RESULT_ORDER || 0) + 1; return; }
-          const b = row.bootstrap, token = row.outcome === 'created' && credential(b?.accessToken) ? b.accessToken : undefined,
-            signed = ['created', 'existing'].includes(row.outcome) && credential(b?.jwt) && Number.isSafeInteger(b.jwtExpiresAt) ? b.jwt : undefined;
-          if (token || signed) {
-            known.set(spec.id, { id: spec.id, host: spec.hosts[0], hosts: spec.hosts, subject: b.subject, ...(token ? { dataToken: token } : {}),
-              ...(signed ? { jwt: signed, jwtExpiresAt: b.jwtExpiresAt } : {}),
-              ownerSubject: b.ownerSubject, ...(row.rootSecret ? { rootSecret: row.rootSecret } : {}) });
-          } else if (row.outcome === 'existing' || row.outcome === 'created') missing.push(spec.id);
-          else { const code = /^[A-Z_]{1,80}$/.test(row.code || '') ? row.code : 'UNCLASSIFIED'; refused[code] = (refused[code] || 0) + 1; }
-        });
-        save();
       } catch (error) { failure ||= error; }
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, batches.length) }, worker));
-  if (failure) throw failure;
-  if (Object.keys(refused).length) throw Object.assign(fail('PRIMER_PROVISION_REFUSED'), { codes: refused, tenants: Object.values(refused).reduce((a, b) => a + b, 0) });
-  if (missing.length) throw Object.assign(fail('PRIMER_CREDENTIAL_NOT_RETURNED'), { tenants: missing.length });
+  const withRetries = error => Object.keys(retried).length ? Object.assign(error, { retried }) : error;
+  if (failure) throw withRetries(failure);
+  if (Object.keys(refused).length) throw withRetries(Object.assign(fail('PRIMER_PROVISION_REFUSED'), { codes: refused, tenants: Object.values(refused).reduce((a, b) => a + b, 0) }));
+  if (missing.length) throw withRetries(Object.assign(fail('PRIMER_CREDENTIAL_NOT_RETURNED'), { tenants: missing.length }));
+  // Retries are reported beside the result (never in it: callers compare the result exactly).
+  if (Object.keys(retried).length) onRetried?.(retried);
   const inSeed = seed.filter(spec => known.has(spec.id)).length;
   if (inSeed !== seed.length) return { state: 'synthetic-tenants-partial', tenants: inSeed, remaining: seed.length - inSeed };
   return { state: 'synthetic-tenants-usable', tenants: inSeed };
@@ -194,9 +226,9 @@ async function main() {
   process.once('SIGINT', interrupt); process.once('SIGTERM', terminate);
   try {
     const config = load(process.env.NS_PRIMER_CONFIG || path.join(directory, 'config.json'));
-    const started = Date.now();
-    const result = await ({ provision, prime, add }[operation](config, directory, { ...options, signal: controller.signal }));
-    console.error(JSON.stringify({ phase: 'primer', event: 'completed', atMs: Date.now(), elapsedMs: Date.now() - started, tenants: result.tenants }));
+    const started = Date.now(); let retried;
+    const result = await ({ provision, prime, add }[operation](config, directory, { ...options, signal: controller.signal, onRetried: value => { retried = value; } }));
+    console.error(JSON.stringify({ phase: 'primer', event: 'completed', atMs: Date.now(), elapsedMs: Date.now() - started, tenants: result.tenants, ...(retried ? { retried } : {}) }));
     console.log(JSON.stringify(result));
     if (stopped || result.state === 'synthetic-tenants-partial') process.exitCode = stopped || 2;
   } catch (error) {
@@ -205,4 +237,4 @@ async function main() {
   } finally { process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', terminate); }
 }
 if (require.main === module) main().catch(error => { console.error(JSON.stringify(diagnostic(error))); process.exitCode = 1; });
-module.exports = { diagnostic, connectionFailure, load, request, bootstrapFor, provision, prime, add, privateWrite, primeOptions, parsePrimeOptions, readRoster, BATCH };
+module.exports = { diagnostic, connectionFailure, load, request, bootstrapFor, provision, prime, add, privateWrite, primeOptions, parsePrimeOptions, readRoster, BATCH, ATTEMPTS, RETRYABLE };
