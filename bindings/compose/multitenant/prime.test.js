@@ -4,7 +4,7 @@
 // responses, no tenant DATA API call. Synthetic ids, hosts and tokens only.
 const { test } = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http'), crypto = require('node:crypto');
-const { provision, prime, diagnostic, BATCH } = require('./prime');
+const { provision, prime, diagnostic, BATCH, ATTEMPTS } = require('./prime');
 
 const id = n => '10000000-0000-4000-8000-' + String(n + 1).padStart(12, '0');
 const seed = count => Array.from({ length: count }, (_, n) => ({ id: id(n), hosts: ['tenant-' + n + '.example.test'], issueRootSecret: true }));
@@ -89,4 +89,40 @@ test('a whole-batch refusal stops before writing a roster', async () => {
     await assert.rejects(provision({ ...config, seed: seed(2) }, dir), { code: 'PRIMER_PROVISION_FAILED' });
     assert.equal(fs.existsSync(path.join(dir, 'tenants.json')), false);
   });
+});
+
+test('a tenant refused with a documented retryable 503 code is sent again alone and saved; the retry is reported', async () => {
+  const refusedOnce = new Set();
+  await admin(call => ({ body: { results: call.body.tenants.map(spec => spec.id === id(1) && !refusedOnce.has(spec.id)
+    ? (refusedOnce.add(spec.id), { id: spec.id, outcome: 'refused', code: 'TENANT_PROVISION_FAILED' }) : created(spec)) } }),
+  async (config, dir, calls) => {
+    let retried;
+    assert.deepEqual(await provision({ ...config, seed: seed(3) }, dir, { onRetried: value => { retried = value; } }),
+      { state: 'synthetic-tenants-usable', tenants: 3 });
+    assert.deepEqual(calls.map(call => call.body.tenants.map(spec => spec.id)), [[id(0), id(1), id(2)], [id(1)]]);
+    assert.deepEqual(retried, { TENANT_PROVISION_FAILED: 1 });
+    assert.deepEqual(roster(dir).tenants.map(row => row.id), [id(0), id(1), id(2)], 'seed order kept');
+  });
+});
+
+test('a whole batch answered 503 TENANT_PROVISION_FAILED is sent again', async () => {
+  let first = true;
+  await admin(call => first ? (first = false, { status: 503, body: { code: 'TENANT_PROVISION_FAILED' } }) : { body: { results: call.body.tenants.map(created) } },
+    async (config, dir, calls) => {
+      assert.deepEqual(await provision({ ...config, seed: seed(2) }, dir), { state: 'synthetic-tenants-usable', tenants: 2 });
+      assert.equal(calls.length, 2);
+    });
+});
+
+test('a retryable refusal that persists stops after the bounded attempts with its code and the retries', async () => {
+  await admin(call => ({ body: { results: call.body.tenants.map(spec => spec.id === id(0) ? { id: spec.id, outcome: 'refused', code: 'TENANT_PROVISION_FAILED' } : created(spec)) } }),
+    async (config, dir, calls) => {
+      await assert.rejects(provision({ ...config, seed: seed(2) }, dir), error => {
+        assert.deepEqual(diagnostic(error), { error: 'PRIMER_PROVISION_REFUSED', tenants: 1, codes: { TENANT_PROVISION_FAILED: 1 },
+          retried: { TENANT_PROVISION_FAILED: ATTEMPTS - 1 } });
+        return true;
+      });
+      assert.equal(calls.length, ATTEMPTS);
+      assert.deepEqual(roster(dir).tenants.map(row => row.id), [id(1)]);
+    });
 });
