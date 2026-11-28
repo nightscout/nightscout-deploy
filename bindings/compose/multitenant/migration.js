@@ -8,7 +8,10 @@
 //   legacy-move/record-postgres.grants   the move record (own schema)
 //   tenant-activity/postgres.grants      the activity ledger the controller reads and marks
 //   writer-driven.grants                 the evaluator work rows it requeues
-//   tenant-lifecycle/maintenance-window.operatorGrants   the controller's maintenance window
+//   tenant-lifecycle/maintenance-window.operatorGrants   the controller's maintenance window (without the
+//                                        native selection: that adds recommission's wider UPDATE on
+//                                        tenant_activity, which core's activity screen refuses for the
+//                                        controller's operator capability, ACTIVITY_STORE_UNSAFE)
 // A tenant's restore authority row (tenant_lifecycle_restore_authority, this role's oid) is added
 // when the tenant is commissioned (commission-restore.js); without it core refuses the window.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
@@ -37,7 +40,7 @@ function grants (l) {
     ...require('../../lib/legacy-move/record-postgres').grants({ namespace: schema(l), writer: who }),
     ...require('../../lib/tenant-activity/postgres').grants({ namespace: ns.control, operator: who }),
     ...require('../../lib/writer-driven').grants({ namespace: ns.eval_checkpoint, roles: [who] }),
-    ...require('../../lib/tenant-lifecycle/maintenance-window').operatorGrants({ namespace: ns.control, role: who, nativeSelection: require('./config').nativeSelection(l.prefix) })
+    ...require('../../lib/tenant-lifecycle/maintenance-window').operatorGrants({ namespace: ns.control, role: who })
   ];
 }
 
