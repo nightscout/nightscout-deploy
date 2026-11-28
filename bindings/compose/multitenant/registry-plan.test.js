@@ -5,7 +5,7 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const plan = require('./config');
 function generated() {
   const layout=plan.layout(),settings=require('../../lib/server/serve/deployment-settings');
-  const env={NS_VAULT_ADDR:'https://vault:8200',NS_PROVISIONER_PG:'synthetic'};
+  const env={NS_VAULT_ADDR:'https://vault:8200',NS_PROVISIONER_PG:'synthetic',NS_STORAGE_KEYS_NAMESPACE:'nsdemo_storage_keys'};
   const configs=Object.fromEntries(plan.serviceRoles.map(role=>[role,settings.configuration(role,env)]));
   return {layout,docs:{configs,environments:Object.fromEntries(plan.serviceRoles.map(role=>[role,{}])),admin:{config:settings.configuration('admin',env)}}};
 }
