@@ -2,6 +2,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), crypto = require('node:crypto');
+// The lean installation: core's grants name the storage keys schema.
+process.env.NS_STORAGE_KEYS_NAMESPACE ??= 'nsdemo_storage_keys';
 const plan = require('./config');
 function generated() {
   const layout=plan.layout(),settings=require('../../lib/server/serve/deployment-settings');
