@@ -6,6 +6,9 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 # Legacy state without NS_DEMO_PROJECT retains the original fixed project.
 project=$(node project.js)
 compose=(docker compose --project-name "$project" --env-file .env -f compose.yaml)
+# A project prepared with NS_VCPOOL=1 also runs the connector pool.
+vcpool_services=""
+if [ -f .env ] && grep -qx 'NS_VCPOOL=1' .env; then compose+=(--profile vcpool); vcpool_services="vcpool"; fi
 realtime_services="realtime"
 evaluator_services="evaluator"
 if [ -f .env ]; then
@@ -63,7 +66,7 @@ case "${1:-}" in
     # admin and every role wait for the one-shot bootstrap (render, then provision) to complete.
     "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 90 admin
     replicas=$(node -e 'const fs=require("node:fs"),lines=fs.readFileSync(".env","utf8").split("\n");const n=Number((lines.find(x=>x.startsWith("NS_API_REPLICAS="))||"NS_API_REPLICAS=1").slice(16));if(!Number.isSafeInteger(n)||n<1||n>16)process.exit(1);console.log(Array.from({length:n},(_,i)=>i?"api-"+(i+1):"api").join(" "));')
-    "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 900 $replicas $realtime_services $evaluator_services tenant-admin ui nginx
+    "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 900 $replicas $realtime_services $evaluator_services $vcpool_services tenant-admin ui nginx
     ;;
   prime|demo)
     node build.js --check-image

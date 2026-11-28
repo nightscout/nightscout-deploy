@@ -57,6 +57,9 @@ function prepare (args) {
   write(path.join(state, 'bootstrap/postgres-password'), crypto.randomBytes(32).toString('hex') + '\n');
   // Every role credential exists before the first up (decision provisioning-secrets-in).
   require('./credentials').seed(path.join(state, 'credentials'));
+  // The legacy move controller's login is always seeded; the vcpool role's only with NS_VCPOOL=1.
+  require('./migration').seed(path.join(state, 'credentials'));
+  if (process.env.NS_VCPOOL === '1') require('./vcpool').seed(path.join(state, 'credentials'));
   const tls = path.join(state, 'tls');
   const openssl = args => execFileSync('openssl', args, {cwd: tls, stdio: ['ignore', 'ignore', 'pipe']});
   openssl(['req', '-x509', '-newkey', 'rsa:3072', '-nodes', '-keyout', 'ca.key', '-out', 'ca.crt', '-days', '30', '-subj', '/CN=Nightscout synthetic Compose CA']);
@@ -85,6 +88,7 @@ function prepare (args) {
     (selectedEvaluator ? 'NS_EVALUATOR_WORKERS=' + selectedEvaluator.workers + '\n' : '') +
     'NS_M7_DIAGNOSTICS=' + diagnostics.enabled + '\nNS_M7_DIAGNOSTICS_INTERVAL_MS=' + diagnostics.interval + '\n' +
     require('./clinical-isolation').envLines(clinicalIsolation) +
+    (process.env.NS_VCPOOL === '1' ? 'NS_VCPOOL=1\nNS_VCPOOL_ALLOW_HOSTS=' + (process.env.NS_VCPOOL_ALLOW_HOSTS || '') + '\nNS_VCPOOL_ALLOW_INSECURE_HTTP=' + (process.env.NS_VCPOOL_ALLOW_INSECURE_HTTP || 'false') + '\n' : '') +
     'NS_DEMO_STATE=' + state + '\nNS_DEMO_BIND=' + options.bind + '\nNS_DEMO_PORT=' + options.port + '\nNS_SOURCE_COMMIT=' + source + '\n');
   process.stdout.write('Prepared private synthetic deployment state. Start it with one up.\n');
   process.stdout.write(JSON.stringify({ inputTransport: 'writer-driven', apiReplicas, evaluatorSlices: selectedEvaluator?.workers ?? 1, realtimeSlices: selectedRealtime?.workers ?? 1, coreCommit: source, deployCommit, fixture: 'fresh' }) + '\n');

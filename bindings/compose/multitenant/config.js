@@ -65,9 +65,11 @@ function lifecycle(l) {
   for(const key of Object.keys(selected).filter(name=>!['control','registry','pool'].includes(name))){
     const kind=aliases[key]||key, row=admitted.get(key==='eval_checkpoint'?'checkpoint':kind);
     if(!row&&!Object.hasOwn(extensions,key))throw new TypeError('Product lifecycle catalogue missing '+kind);
-    tables[key]=require('../../lib/tenant-lifecycle/insertion-inventory').tableOrder(kind,selected[key],row?row.tables:extensions[key]);
+    // A lean domain names its logical view in the lifecycle inventory; the catalogue creates <domain>_rows (core tenant-operations/catalogues.js).
+    const lean=l.namespaces.storageKeys&&require('../../lib/tenant-lifecycle/lean-clinical').selected(selected[key],kind);
+    tables[key]=lean?[kind]:require('../../lib/tenant-lifecycle/insertion-inventory').tableOrder(kind,selected[key],row?row.tables:extensions[key]);
     const sourceTables=require('../../lib/tenant-operations/catalogues').createdTables(selected[key]);
-    if(JSON.stringify([...tables[key]].sort())!==JSON.stringify([...sourceTables].sort()))throw new TypeError('Product lifecycle table inventory mismatch '+kind);
+    if(JSON.stringify((lean?[kind+'_rows']:[...tables[key]]).sort())!==JSON.stringify([...sourceTables].sort()))throw new TypeError('Product lifecycle table inventory mismatch '+kind);
   }
   return {namespaces:Object.fromEntries(Object.entries(l.namespaces).filter(([name])=>!['control','registry','pool'].includes(name)).map(([name,namespace])=>[aliases[name]||name,namespace])),
     catalogues:Object.entries(tables).map(([name,tables])=>({kind:aliases[name]||name,candidate:selected[name],tables,secrets:name==='secrets'?['secret_records']:[]}))};

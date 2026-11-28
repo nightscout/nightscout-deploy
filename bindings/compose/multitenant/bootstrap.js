@@ -118,6 +118,7 @@ async function bootstrap(options) {
       await require('./output-grants').retireRealtimeReceipt(admin,l);
       // vcpool identities: created here too, so a restored fixture can enable the role.
       await require('./vcpool').ensure({admin,l,credentials:options.credentials,request,rootToken:initialization.root_token});
+      await require('./migration').ensure({admin,pg,l,credentials:options.credentials,options});
     }finally{await admin.end();}
     const seededFrom=complete.seededFrom||complete.sourceCommit;
     if(complete.sourceCommit!==sourceCommit||complete.deployCommit!==deployCommit){
@@ -160,9 +161,10 @@ async function bootstrap(options) {
     // Registry completion runs before the admin client closes.
     const result=await require('./registry-bootstrap').finish({request,rootToken:initialization.root_token,layout:l,tokens:seeded.vault,admin});
     const vcpool=await require('./vcpool').ensure({admin,l,credentials:options.credentials,request,rootToken:initialization.root_token});
+    const migration=await require('./migration').ensure({admin,pg,l,credentials:options.credentials,options});
     writePrivate(path.join(privateDirectory,'layout.json'),l);
     writePrivate(completeFile,{version:2,sourceCommit,deployCommit,registryMode:true,inputTransport:'writer-driven',evaluatorWorkers:evaluatorWorkers?.workers});
-    return {...result,...(vcpool.vcpool==='ready'?{vcpool:'ready'}:{}),sourceCommit};
+    return {...result,...(vcpool.vcpool==='ready'?{vcpool:'ready'}:{}),...(migration.migration==='ready'?{migration:'ready'}:{}),sourceCommit};
   }finally{await admin.end();}
 }
 // Creates (fresh) or brings forward (existing) every catalogue schema, then applies the grants.
