@@ -2,8 +2,9 @@
 
 This package binds the current core and deployment source to ordinary Kubernetes resources.
 Each role runs in its own workload (decisions `k1-per-role-deployments`,
-`statefulset-ordinal-scaling`): api and tenant-admin are one-replica Recreate Deployments;
-evaluator and realtime are StatefulSets whose Pod ordinal is the slice. The shared `cohort`
+`statefulset-ordinal-scaling`, `api-rolling-update`): api is a Deployment with the default
+`RollingUpdate` strategy, `apiReplicas` replicas (two or more) and a PodDisruptionBudget
+(`maxUnavailable: 1`); tenant-admin is a one-replica Recreate Deployment; evaluator and realtime are StatefulSets whose Pod ordinal is the slice. The shared `cohort`
 StatefulSet is retired. Live correctness and repeatability remain
 **UNMEASURED** until the selected tuple completes its synthetic network baseline.
 
@@ -23,7 +24,7 @@ operator-supplied, verified registry references or another explicitly qualified 
 
 | Source capability | Kubernetes binding |
 |---|---|
-| API, realtime, evaluator, tenant-admin | api, tenant-admin: one Deployment per role, Recreate, one replica. evaluator, realtime: StatefulSets (slice = pod index). Private HTTP between roles |
+| API, realtime, evaluator, tenant-admin | api: a Deployment, RollingUpdate (Kubernetes defaults), `apiReplicas` (2–16) replicas, a PodDisruptionBudget. tenant-admin: one Deployment, Recreate, one replica. evaluator, realtime: StatefulSets (slice = pod index). Private HTTP between roles |
 | PostgreSQL | Explicit supplied image digest and the source connection settings; image entrypoint retained for initdb |
 | Source bootstrap | Explicit no-retry Job with a finite deadline; consumes seeded credentials and creates roles, schemas and Vault tokens; each role mounts its scoped credential Secret |
 | API Vault policy | Kubernetes-auth helper imports the source-created policy and adapts the supported tokenFile; projected audience-bound token feeds the native Vault Agent sidecar |
@@ -33,7 +34,8 @@ operator-supplied, verified registry references or another explicitly qualified 
 
 Core derives role configuration and authority from declared settings and installed catalogue grants.
 The binding supplies deployment addresses and scoped credential files.
-Deployments use Recreate, StatefulSets the ordinary rolling update, and no HPA is generated.
+api uses the default RollingUpdate with no custom drain or `preStop`; the other Deployments use
+Recreate, StatefulSets the ordinary rolling update, and no HPA is generated.
 Separate experiment namespaces have separate databases/Vault state.
 
 ## Slices (realtime K)
@@ -148,14 +150,15 @@ export and nothing waits for an acknowledgement. The tenant-admin Secret also ca
 dedicated owner settings login. Existing installations follow the
 [owner display settings upgrade](../compose/multitenant/PLATFORM-UPGRADE.md#enable-owner-display-editing-on-an-existing-deployment).
 
-Recreate and one replica express rollout intent. They do not prove old-backend termination for a
+For tenant-admin, Recreate and one replica express rollout intent. They do not prove old-backend termination for a
 manual Pod delete, partition or restore. Qualification must observe the actual old process/backend
 termination or fencing.
 
 ## Inputs and storage
 
 PostgreSQL `max_connections` is rendered from the connection budget
-(`lib/ns/connection-budget.libsonnet`): the pool maximum of every role process times its Pods, about
+(`lib/ns/connection-budget.libsonnet`): the pool maximum of every role process times its Pods (api
+counted with its default 25% rollout surge), about
 three transient health and readiness clients per serving Pod, the three superuser slots and the 40
 clinical slots (`reserved_connections`). It is never below 140. Pool sizes are inputs
 (`{"pools": {"api": 4, "realtime": 4, "evaluator": 4, "operation": 8, "read": 2}}`, the core

@@ -112,7 +112,9 @@
       admin: d.fixed.admin,
     } + (if vc.enabled(c) then { vcpool: vc.fixedPool } else {});
     // vcpool (vcpool.libsonnet): one Pod when enabled, fixed pools only; absent when off.
-    local pods = { api: api, realtime: kr, evaluator: ke, 'tenant-admin': 1, admin: 1 } + (if vc.enabled(c) then { vcpool: vc.pods(c) } else {});
+    // api rolls with the default 25% surge (api-rolling-update): its surge Pods hold their pools
+    // beside the old ones while a rollout runs, so they are in the budget.
+    local pods = { api: api + std.ceil(api / 4), realtime: kr, evaluator: ke, 'tenant-admin': 1, admin: 1 } + (if vc.enabled(c) then { vcpool: vc.pods(c) } else {});
     local pools = std.foldl(function(s, r) s + pods[r] * perPod[r], std.objectFields(pods), 0);
     local podCount = std.foldl(function(s, r) s + pods[r], std.objectFields(pods), 0);
     local transient = d.transientPerPod * podCount;

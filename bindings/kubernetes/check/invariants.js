@@ -237,9 +237,26 @@ function checks (all, inventory, composeDir, envMain) {
   });
 
   run('no-overlap-update', fail => {
-    // Deployments replace by Recreate. StatefulSets use the ordinary rolling update; a realtime
-    // K change is one (decision statefulset-ordinal-scaling).
-    for (const w of workloads) if (w.kind === 'Deployment' && (w.spec.strategy || {}).type !== 'Recreate') fail(id(w) + ' strategy must be Recreate (a RollingUpdate overlaps old and new Pods)');
+    // Deployments other than api replace by Recreate. StatefulSets use the ordinary rolling update;
+    // a realtime K change is one (decision statefulset-ordinal-scaling). api rolls (below).
+    for (const w of workloads) if (w.kind === 'Deployment' && w.metadata.name !== 'api' && (w.spec.strategy || {}).type !== 'Recreate') fail(id(w) + ' strategy must be Recreate (a RollingUpdate overlaps old and new Pods)');
+    const admin = workloads.find(w => w.kind === 'Deployment' && w.metadata.name === 'tenant-admin');
+    if (!admin || admin.spec.replicas !== 1 || (admin.spec.strategy || {}).type !== 'Recreate') fail('Deployment/tenant-admin must be one Recreate replica');
+  });
+
+  run('api-rolling-update', fail => {
+    // Decision api-rolling-update: the default RollingUpdate (no custom parameters, no preStop),
+    // two or more replicas, and a PodDisruptionBudget that selects the api Pods.
+    const api = workloads.filter(w => w.kind === 'Deployment' && w.metadata.name === 'api');
+    if (api.length !== 1) { fail('one Deployment/api expected'); return; }
+    const w = api[0], strategy = w.spec.strategy || {};
+    if (strategy.type !== 'RollingUpdate' || strategy.rollingUpdate !== undefined) fail(id(w) + ' must use the default RollingUpdate strategy');
+    if (!Number.isSafeInteger(w.spec.replicas) || w.spec.replicas < 2) fail(id(w) + ' must have two or more replicas');
+    if (inventory.apiReplicas !== undefined && w.spec.replicas !== inventory.apiReplicas) fail(id(w) + ' replicas must be apiReplicas');
+    for (const c of containersOf(podSpec(w))) if (c.lifecycle?.preStop) fail(id(w) + ' container ' + c.name + ' has a preStop hook');
+    const pdbs = all.filter(m => m.kind === 'PodDisruptionBudget' && selects(m.spec.selector?.matchLabels, podLabels(w)));
+    if (pdbs.length !== 1) fail('exactly one PodDisruptionBudget must select the api Pods (found ' + pdbs.length + ')');
+    else if (pdbs[0].spec.maxUnavailable === undefined && pdbs[0].spec.minAvailable === undefined) fail(id(pdbs[0]) + ' sets no availability bound');
   });
 
   run('private-directories', fail => {

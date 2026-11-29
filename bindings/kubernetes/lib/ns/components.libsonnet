@@ -1,5 +1,7 @@
 // Per-role placement of the role processes (decisions k1-per-role-deployments and
-// statefulset-ordinal-scaling). api and tenant-admin are one-replica Recreate Deployments.
+// statefulset-ordinal-scaling). api is a Deployment with the default RollingUpdate strategy,
+// apiReplicas (two or more) replicas and a PodDisruptionBudget (decision api-rolling-update);
+// tenant-admin is a one-replica Recreate Deployment.
 // evaluator and realtime are StatefulSets: a Pod's slice is its ordinal (the pod-index label,
 // through the downward API) and K is NS_SLICE_COUNT, rendered from the same value that sets the
 // replica count (c.slices.<role>). A K change is an ordinary rolling update triggered by that
@@ -20,7 +22,7 @@
     local plan = (import 'connection-budget.libsonnet').plan(c);
     local roles = std.objectFields($.ports);
     assert c.inputTransport == 'writer-driven' : 'inputTransport must be writer-driven';
-    assert std.isNumber(c.apiReplicas) && c.apiReplicas == std.floor(c.apiReplicas) && c.apiReplicas >= 1 && c.apiReplicas <= 16 : 'apiReplicas must be an integer 1..16';
+    assert std.isNumber(c.apiReplicas) && c.apiReplicas == std.floor(c.apiReplicas) && c.apiReplicas >= 2 && c.apiReplicas <= 16 : 'apiReplicas must be an integer 2..16 (api-rolling-update)';
     local k = c.slices.realtime;
     local e = c.slices.evaluator;
     assert std.length([r for r in std.objectFields(c.roleEnv) if !std.member(std.objectFields($.ports), r)]) == 0 : 'roleEnv names an unknown role';
@@ -114,7 +116,10 @@
         },
       } else {
         apiVersion: 'apps/v1', kind: 'Deployment', metadata: meta(role, role),
-        spec: { replicas: if role == 'api' then c.apiReplicas else 1, strategy: { type: 'Recreate' }, selector: { matchLabels: label(role) },
+        // api: the Kubernetes default RollingUpdate (25% surge, 25% unavailable) with no custom
+        // drain (decision api-rolling-update); tenant-admin keeps one Recreate replica.
+        spec: { replicas: if role == 'api' then c.apiReplicas else 1, strategy: { type: if role == 'api' then 'RollingUpdate' else 'Recreate' },
+          selector: { matchLabels: label(role) },
           template: { metadata: { labels: label(role) }, spec: spec(role) } },
       };
     local routed = k > 1;
@@ -130,6 +135,11 @@
       components: {
         [role]: {
           [if std.member($.ordinal, role) then 'statefulset' else 'deployment']: workload(role),
+          // api-rolling-update: at most one api Pod down for a voluntary disruption (a node drain).
+          [if role == 'api' then 'disruptionBudget']: {
+            apiVersion: 'policy/v1', kind: 'PodDisruptionBudget', metadata: meta('api', 'api'),
+            spec: { maxUnavailable: 1, selector: { matchLabels: label('api') } },
+          },
           internal: service(role + '-internal', role, [{ name: 'internal', port: $.ports[role], targetPort: 'int-role' }], true),
         } + (if role == 'realtime' then {
           peers: {

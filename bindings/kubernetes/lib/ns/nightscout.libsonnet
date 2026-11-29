@@ -3,8 +3,9 @@
 // Same image, same commands, same scoped credentials, same in-container paths. What
 // changes is only the binding: Compose services become ordinary Kubernetes resources.
 //
-//   api, tenant-admin (Deployments) one replica each, Recreate; the api Pod carries the Vault
-//                                  Agent as a native sidecar (Kubernetes auth)
+//   api (Deployment)               apiReplicas (two or more), RollingUpdate, a PodDisruptionBudget;
+//                                  each api Pod carries the Vault Agent as a native sidecar
+//   tenant-admin (Deployment)      one replica, Recreate
 //   evaluator, realtime (StatefulSets) slice = Pod ordinal, K from `slices`
 //                                  (components.libsonnet); evaluator K>1 uses the Compose roster
 //   admin (Deployment)             the ownership-operations plane on its own Pod address and port;
@@ -37,7 +38,7 @@
     // Decision statefulset-ordinal-scaling: K per sliced role. The same value sets the
     // StatefulSet replicas and the slice count. Evaluator K>1: hostname ordinal, NS_EVALUATOR_SLICES,
     // private addresses evaluator-<i>.evaluator (components.libsonnet).
-    apiReplicas: 1,
+    apiReplicas: 2,
     // null: max_connections is the rendered connection budget (connection-budget.libsonnet),
     // never below 140. A number must hold the budget, else the render refuses.
     postgresMaxConnections: null,

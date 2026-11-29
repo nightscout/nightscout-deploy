@@ -28,9 +28,9 @@ test('request defaults and authored overrides reach the rendered container', () 
   assert.equal(defaults.status, 0, defaults.error);
   const pod = defaults.value.postgres.statefulset.spec.template.spec;
   const postgres = pod.containers.find(actor => actor.name === 'postgres');
-  // Memory is planned from max_connections and the memory-backed /dev/shm (default render: budget 176,
-  // so 132Mi + 2 x 36 + 1024).
-  const planned = { ...profile.postgres, memory: '1228Mi' };
+  // Memory is planned from max_connections and the memory-backed /dev/shm (default render: two api
+  // replicas plus one surge Pod, budget 234).
+  const planned = { ...profile.postgres, memory: '1344Mi' };
   assert.deepEqual(postgres.resources, { requests: planned });
   assert.equal(pod.nodeName, undefined);
   const tuned = render({ resources: { postgres: { requests: { cpu: '42m' } } } });
@@ -52,7 +52,9 @@ const mib = q => q.endsWith('Gi') ? Number(q.slice(0, -2)) * 1024 : Number(q.sli
 // Formula (connection-budget.libsonnet), written out independently here:
 //   per pod: api 2*P_api + 10 + P_op; realtime P_rt + 5 + P_op; evaluator P_ev + P_read + 6 + P_op;
 //   tenant-admin 40; admin 15; transient 3 per serving Pod; superuser 3; clinical reserve 40.
-function expectedBudget ({ api = 1, k = 1, ke = k, pools = {} } = {}) {
+// api Pods are counted with the default RollingUpdate surge, ceil(25%) (decision api-rolling-update).
+function expectedBudget ({ api: replicas = 2, k = 1, ke = k, pools = {} } = {}) {
+  const api = replicas + Math.ceil(replicas / 4);
   const p = { api: 4, realtime: 4, evaluator: 4, operation: 8, read: 2, ...pools };
   const pools_ = api * (2 * p.api + 10 + p.operation) + k * (p.realtime + 5 + p.operation) +
     ke * (p.evaluator + p.read + 6 + p.operation) + 40 + 15;
@@ -72,11 +74,12 @@ test('PostgreSQL max_connections is the rendered connection budget, never below 
     assert.equal(mib(pg.resources.requests.memory), 132 + 2 * (max - 140) + 1024);
     table.push([k, budget, max, pg.resources.requests.memory]);
   }
-  assert.deepEqual(table.map(row => row[1]), [205, 248, 334, 506]);
+  assert.deepEqual(table.map(row => row[1]), [234, 277, 363, 535]);
 });
 
 // Evaluator K above 8 (realtime stays at its own bound of 8): 23 connections per evaluator Pod
-// (pool 4 + read 2 + fixed 6 + operation 8 + transient 3) on top of 322 for two api Pods, eight
+// (pool 4 + read 2 + fixed 6 + operation 8 + transient 3) on top of 351 for two api Pods and one
+// rollout surge Pod (api-rolling-update), eight
 // realtime Pods, tenant-admin, admin and the two reserves.
 test('evaluator K=9,16,20,32 with realtime K=8: max_connections is the budget, written out per K', () => {
   const table = [];
@@ -84,7 +87,7 @@ test('evaluator K=9,16,20,32 with realtime K=8: max_connections is the budget, w
     const r = render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: ke, realtime: 8 } });
     assert.equal(r.status, 0, r.error);
     const budget = expectedBudget({ api: 2, k: 8, ke });
-    assert.equal(budget, 322 + 23 * ke, 'K=' + ke);
+    assert.equal(budget, 351 + 23 * ke, 'K=' + ke);
     assert.ok(pgArgs(r.value).includes('max_connections=' + budget), 'K=' + ke + ' ' + pgArgs(r.value).join(' '));
     assert.ok(pgArgs(r.value).includes('reserved_connections=40'));
     assert.equal(r.value.components.evaluator.statefulset.spec.replicas, ke);
@@ -101,10 +104,10 @@ test('evaluator K=9,16,20,32 with realtime K=8: max_connections is the budget, w
     assert.match(under.error, new RegExp('below the connection budget ' + budget));
   }
   assert.deepEqual(table, [
-    [9, 529, 1253, '5454Mi', 8181, '1934Mi'],
-    [16, 690, 734, '3918Mi', 5877, '2256Mi'],
-    [20, 782, 599, '3519Mi', 5279, '2440Mi'],
-    [32, 1058, 391, '2903Mi', 4355, '2992Mi'],
+    [9, 558, 1253, '5454Mi', 8181, '1992Mi'],
+    [16, 719, 734, '3918Mi', 5877, '2314Mi'],
+    [20, 811, 599, '3519Mi', 5279, '2498Mi'],
+    [32, 1087, 391, '2903Mi', 4355, '3050Mi'],
   ]);
   const over = render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 33, realtime: 8 } });
   assert.notEqual(over.status, 0);
@@ -146,7 +149,7 @@ test('an explicit max_connections below the budget refuses to render (red contro
   const k8 = expectedBudget({ api: 2, k: 8 });
   const over = render({ apiReplicas: 2, slices: { evaluator: 8, realtime: 8 }, postgresMaxConnections: k8 - 1 });
   assert.notEqual(over.status, 0);
-  assert.match(over.error, /below the connection budget 506/);
+  assert.match(over.error, new RegExp('below the connection budget ' + k8 + ' '));
   const exact = render({ apiReplicas: 2, slices: { evaluator: 8, realtime: 8 }, postgresMaxConnections: k8 });
   assert.equal(exact.status, 0, exact.error);
   const bigPools = render({ postgresMaxConnections: 240, pools: { operation: 100 } });

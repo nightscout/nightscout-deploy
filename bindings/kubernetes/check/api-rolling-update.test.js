@@ -1,0 +1,56 @@
+'use strict';
+// Offline render check for decision api-rolling-update (maintainer, 2026-11-28): the api Deployment
+// uses the default RollingUpdate strategy (no custom parameters, no preStop), apiReplicas (two or
+// more) replicas and a PodDisruptionBudget; tenant-admin stays one Recreate replica. Red controls
+// break each property on the rendered manifests and expect the invariant to fail.
+const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { spawnSync } = require('node:child_process');
+const root = path.resolve(__dirname, '..'), inputs = JSON.parse(fs.readFileSync(path.join(root, 'environments/synthetic/inputs.json')));
+const composeDir = path.resolve(root, '../compose/multitenant');
+const { checks, manifests } = require('./invariants');
+
+function render (overrides) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-k8s-api-rolling-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'environments/test'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'jsonnetfile.json'), '{"version":1,"dependencies":[],"legacyImports":true}');
+    fs.copyFileSync(path.join(root, 'environments/synthetic/spec.json'), path.join(dir, 'environments/test/spec.json'));
+    fs.writeFileSync(path.join(dir, 'environments/test/main.jsonnet'), `local ns=import ${JSON.stringify(path.join(root, 'lib/ns/nightscout.libsonnet'))};ns.new(std.mergePatch(${JSON.stringify(inputs)},${JSON.stringify(overrides)}))`);
+    const r = spawnSync('tk', ['eval', 'environments/test'], { cwd: dir, encoding: 'utf8', maxBuffer: 64 << 20 });
+    if (r.status !== 0) return { status: r.status, error: r.stderr, value: null };
+    const inventory = spawnSync('tk', ['eval', 'environments/test', '-e', 'inventory'], { cwd: dir, encoding: 'utf8', maxBuffer: 64 << 20 });
+    return { status: inventory.status, error: inventory.stderr, value: JSON.parse(r.stdout), inventory: JSON.parse(inventory.stdout) };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+const failing = (value, inventory) => checks(manifests(value), inventory, composeDir, {}).filter(r => r.failures.length).map(r => r.name);
+
+// The K base shape: evaluator and realtime K 8 (plannable point), 3,000 tenants, apiReplicas 6.
+const K_BASE = { tenantCount: 3000, apiReplicas: 6, inputTransport: 'writer-driven', slices: { evaluator: 8, realtime: 8 } };
+
+test('api rolls with the default strategy, apiReplicas replicas and a PDB; tenant-admin stays Recreate', () => {
+  for (const overrides of [{}, K_BASE]) {
+    const r = render(overrides);
+    assert.equal(r.status, 0, r.error);
+    const api = r.value.components.api.deployment, admin = r.value.components['tenant-admin'].deployment;
+    assert.deepEqual(api.spec.strategy, { type: 'RollingUpdate' });
+    assert.equal(api.spec.replicas, overrides.apiReplicas || 2);
+    const pdb = r.value.components.api.disruptionBudget;
+    assert.equal(pdb.kind, 'PodDisruptionBudget'); assert.equal(pdb.apiVersion, 'policy/v1');
+    assert.deepEqual(pdb.spec, { maxUnavailable: 1, selector: { matchLabels: api.spec.selector.matchLabels } });
+    assert.deepEqual([admin.spec.replicas, admin.spec.strategy], [1, { type: 'Recreate' }]);
+    assert.deepEqual(failing(r.value, r.inventory), []);
+  }
+});
+
+test('red controls: Recreate api, one api replica, a missing PDB, custom rolling parameters, a rolling tenant-admin', () => {
+  const r = render({});
+  assert.equal(r.status, 0, r.error);
+  const broken = mutate => { const value = structuredClone(r.value); mutate(value); return failing(value, r.inventory); };
+  assert.deepEqual(broken(v => { v.components.api.deployment.spec.strategy = { type: 'Recreate' }; }), ['api-rolling-update']);
+  assert.deepEqual(broken(v => { v.components.api.deployment.spec.replicas = 1; }), ['api-rolling-update']);
+  assert.deepEqual(broken(v => { delete v.components.api.disruptionBudget; }), ['api-rolling-update']);
+  assert.deepEqual(broken(v => { v.components.api.deployment.spec.strategy.rollingUpdate = { maxSurge: 1, maxUnavailable: 0 }; }), ['api-rolling-update']);
+  assert.deepEqual(broken(v => { v.components['tenant-admin'].deployment.spec.strategy = { type: 'RollingUpdate' }; }), ['no-overlap-update']);
+  const one = render({ apiReplicas: 1 });
+  assert.notEqual(one.status, 0);
+  assert.match(one.error, /apiReplicas must be an integer 2\.\.16/);
+});
