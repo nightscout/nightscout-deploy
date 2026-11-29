@@ -60,6 +60,10 @@ function loginSQL(role,password) {
   if(!/^[a-f0-9]{64}$/.test(password))throw fail('SEEDED_CREDENTIAL_INVALID');
   return 'CREATE ROLE '+plan.quote(role)+" LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '"+password+"'";
 }
+// The realtime window role: no login, no credential; core grants its reads and its inheritance.
+function nologinSQL(role) {
+  return 'CREATE ROLE '+plan.quote(role)+' NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION';
+}
 // A restored or repeated lab must be writer-driven, the only input transport. Writer-driven
 // fixtures carry no subscriptions, so they are K-free: one seed serves any evaluator K (decision
 // statefulset-ordinal-scaling, amended 2026-11-20). A pgstream or unmarked fixture is refused.
@@ -110,10 +114,12 @@ async function bootstrap(options) {
     const l=plan.layout(),admin=new (require('pg').Client)({connectionString:pg.toString(),connectionTimeoutMillis:10000,statement_timeout:10000});
     await admin.connect();
     try{
-      const seeded=require('./credentials').read(options.credentials,Object.keys(l.roles));
+      const seeded=require('./credentials').read(options.credentials,plan.loginRoleKinds(l));
       if(!(await admin.query('SELECT 1 FROM pg_roles WHERE rolname=$1',[l.roles.owner_settings])).rowCount){
         await admin.query(loginSQL(l.roles.owner_settings,seeded.postgres.owner_settings));
       }
+      // A lab made before the realtime window role gains it before the grants name it.
+      for(const kind of plan.NOLOGIN_ROLE_KINDS)if(!(await admin.query('SELECT 1 FROM pg_roles WHERE rolname=$1',[l.roles[kind]])).rowCount)await admin.query(nologinSQL(l.roles[kind]));
       await migrate(admin,pg,l,plan.catalogues(),false,options);
       await require('./output-grants').retireRealtimeReceipt(admin,l);
       // vcpool identities: created here too, so a restored fixture can enable the role.
@@ -128,7 +134,7 @@ async function bootstrap(options) {
   }
   if(fs.existsSync(startedFile))throw fail('BOOTSTRAP_PARTIAL_RECREATE_DEMO');
   const l=plan.layout(),q=plan.quote,allCatalogues=plan.catalogues();
-  const seeded=require('./credentials').read(options.credentials,Object.keys(l.roles));
+  const seeded=require('./credentials').read(options.credentials,plan.loginRoleKinds(l));
   writePrivate(startedFile,{version:2,sourceCommit,deployCommit});
   const {Client}=require('pg'),admin=new Client({connectionString:pg.toString(),connectionTimeoutMillis:10000,statement_timeout:10000});
   await admin.connect();
@@ -143,7 +149,7 @@ async function bootstrap(options) {
     await admin.query('CREATE ROLE '+q(l.owner)+' NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION');
     await admin.query('CREATE ROLE '+q(l.managementAuthorityOwner)+' NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION');
     // credentials.read admits hex only, so the literal cannot break out of its quotes.
-    for(const [kind,role]of Object.entries(l.roles))await admin.query(loginSQL(role,seeded.postgres[kind]));
+    for(const [kind,role]of Object.entries(l.roles))await admin.query(plan.NOLOGIN_ROLE_KINDS.includes(kind)?nologinSQL(role):loginSQL(role,seeded.postgres[kind]));
     // Clinical output producers/deliverers may use PostgreSQL's reserved_connections
     // slots; REST-serving roles may not (clinical-isolation.js).
     for(const sql of require('./clinical-isolation').grants(l))await admin.query(sql);
@@ -223,4 +229,4 @@ function report(error){
   return out;
 }
 if(require.main===module){Promise.resolve().then(()=>{if(process.argv.length>2)throw fail('BOOTSTRAP_USAGE');return bootstrap(input());}).then(result=>process.stdout.write(JSON.stringify(result)+'\n')).catch(error=>{process.stderr.write(JSON.stringify(report(error))+'\n');process.exitCode=1;});}
-module.exports={input,migrationTimeout,writePrivate,bootstrap,redact,report,restoreCheck};
+module.exports={input,migrationTimeout,writePrivate,bootstrap,redact,report,restoreCheck,nologinSQL};

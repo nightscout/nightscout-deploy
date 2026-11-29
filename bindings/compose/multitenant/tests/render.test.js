@@ -10,7 +10,9 @@ function fixture(t){
 const read=(dir,file)=>fs.readFileSync(path.join(dir,file),'utf8');
 test('seeded credentials are private hex values, one per role and token, and refuse reuse',t=>{
   const {seeded}=fixture(t),layout=plan.layout(),values=credentials.read(seeded);
-  assert.deepEqual(Object.keys(values.postgres).sort(),Object.keys(layout.roles).sort());
+  assert.deepEqual(Object.keys(values.postgres).sort(),plan.loginRoleKinds(layout).sort());
+  // The realtime window role is NOLOGIN: in the layout, with no seeded credential.
+  assert.equal(layout.roles.realtime_window,layout.prefix+'_realtime_window');assert.equal(Object.hasOwn(values.postgres,'realtime_window'),false);
   assert.deepEqual(Object.keys(values.vault).sort(),[...credentials.TOKENS].sort());
   // The deployment signing secret (decision deployment-signing-secret) is its own seeded file, not Vault material.
   const signing=credentials.signing(seeded);

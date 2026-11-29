@@ -23,7 +23,7 @@ const VALUE = /^[a-f0-9]{64}$/;
 const KIND = /^[a-z][a-z0-9_]{0,62}$/;
 const fail = code => Object.assign(new Error(code), { code });
 
-function roleKinds () { return Object.keys(require('./config').layout().roles); }
+function roleKinds () { const plan = require('./config'); return plan.loginRoleKinds(plan.layout()); }
 
 function seed (directory, kinds = roleKinds()) {
   fs.mkdirSync(directory, { mode: 0o700 });
@@ -71,7 +71,8 @@ function signing (directory) { return value(path.join(directory, SIGNING)); }
 
 // Connection URL per role kind; the database address is the deployment's, never a credential.
 function urls (layout, passwords, { host = 'postgres', port = 5432, database = 'nightscout_compose_test' } = {}) {
-  return Object.fromEntries(Object.entries(layout.roles).map(([kind, role]) => {
+  const login = require('./config').loginRoleKinds(layout);
+  return Object.fromEntries(Object.entries(layout.roles).filter(([kind]) => login.includes(kind)).map(([kind, role]) => {
     const url = new URL('postgres://' + host + ':' + port + '/' + encodeURIComponent(database));
     url.username = role; url.password = passwords[kind];
     if (!url.password) throw fail('SEEDED_CREDENTIAL_MISSING');

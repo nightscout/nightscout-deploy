@@ -7,7 +7,8 @@ test('generated maintained role files pass actual product parsers without constr
  try{
   const layout=plan.layout();
   const sql=plan.grants(layout).join('\n');
-  assert(sql.includes('REVOKE SELECT ON "'+layout.namespaces.entries+'"."entries" FROM "'+layout.roles.realtime+'"'));
+  // Realtime reads the window through its inherited role, never by a grant on the login (registry-plan.test.js).
+  assert(sql.includes('REVOKE SELECT ON "'+layout.namespaces.food+'"."food" FROM "'+layout.roles.realtime+'"'));
   assert(!sql.includes('GRANT SELECT ON "'+layout.namespaces.entries+'"."entries" TO "'+layout.roles.realtime+'"'));
   const credentials=path.join(root,'credentials'),state=path.join(root,'state');
   require('../credentials').seed(credentials);

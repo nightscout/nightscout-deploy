@@ -381,7 +381,7 @@
       "type": ["string", "null"],
       "pattern": "^[a-z][a-z0-9_]{0,62}$",
       "default": null,
-      "description": "Lean clinical storage: the installation key schema shared by entries and treatments, passed as NS_STORAGE_KEYS_NAMESPACE to the bootstrap, api and evaluator. null keeps the document-backed catalogues."
+      "description": "Lean clinical storage: the installation key schema shared by entries and treatments, passed as NS_STORAGE_KEYS_NAMESPACE to the bootstrap, api, evaluator and realtime. null keeps the document-backed catalogues."
     },
     "roleEnv": {
       "type": "object",

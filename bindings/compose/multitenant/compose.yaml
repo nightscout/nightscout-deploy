@@ -20,8 +20,8 @@ x-app: &app
     # Opt-in sampled clinical stage records (core lib/diagnostics/clinical-stages.js);
     # empty is off. A fraction in (0,1] selects the same tenants in every role.
     NS_CLINICAL_STAGE_TRACE: ${NS_CLINICAL_STAGE_TRACE:-}
-    # The lean installation's storage key schema (core deployment-settings.js): the api and the
-    # evaluator refuse to start without it, and bootstrap installs it before the lean catalogues.
+    # The lean installation's storage key schema (core deployment-settings.js): the api, the
+    # evaluator and realtime refuse to start without it, and bootstrap installs it before the lean catalogues.
     NS_STORAGE_KEYS_NAMESPACE: ${NS_STORAGE_KEYS_NAMESPACE:-nsdemo_storage_keys}
   networks: [backend]
   security_opt: [no-new-privileges:true]

@@ -66,15 +66,26 @@ test('maintained capture and typed completed delivery replace the retired feed r
   assert.equal(marker.digest,require('../../lib/pgstream/realtime-output').contractDigest(marker.namespace,marker.consumer));
 });
 
-test('realtime base grants retain narrow metadata reads and revoke raw clinical and immutable cursor privileges',()=>{
-  const {layout}=generated(),role='"'+layout.roles.realtime+'"';
-  const rows=plan.grants(layout).filter(sql=>sql.endsWith(' TO '+role)||sql.endsWith(' FROM '+role));
-  const clinical=['entries','treatments','devicestatus','profile','food','activity'];
-  for(const domain of clinical){
+test('realtime base grants retain narrow metadata reads, read the window only through its inherited read-only role, and revoke the rest',()=>{
+  const {layout}=generated(),role='"'+layout.roles.realtime+'"',windowRole='"'+layout.roles.realtime_window+'"';
+  const statements=plan.grants(layout),rows=statements.filter(sql=>sql.endsWith(' TO '+role)||sql.endsWith(' FROM '+role));
+  // The realtime login itself never holds a clinical table grant.
+  for(const domain of ['entries','treatments','devicestatus','profile','food','activity']){
     const table='"'+layout.namespaces[domain]+'"."'+domain+'"';
-    assert(rows.includes('REVOKE SELECT ON '+table+' FROM '+role));
-    assert.equal(rows.some(sql=>sql.startsWith('GRANT ')&&sql.includes('ON '+table+' ')),false,'raw clinical SELECT is not a realtime capability');
+    assert.equal(rows.some(sql=>sql.startsWith('GRANT ')&&sql.includes('ON '+table+' ')),false,'raw clinical SELECT is not a realtime login capability');
   }
+  for(const domain of ['food','activity'])assert(rows.includes('REVOKE SELECT ON "'+layout.namespaces[domain]+'"."'+domain+'" FROM '+role));
+  // The window role (core lib/storage/realtime-window-role.js, C6(3)): realtime inherits it and
+  // cannot SET ROLE to it; it holds reads only. Row binding is each table's tenant policy.
+  assert(statements.includes('GRANT '+windowRole+' TO '+role+' WITH INHERIT TRUE, SET FALSE'));
+  const window=statements.filter(sql=>sql.includes(' TO '+windowRole));
+  assert(window.length>0);
+  for(const sql of window)assert.match(sql,/^GRANT (USAGE ON SCHEMA|SELECT ON|SELECT \(|EXECUTE ON FUNCTION) /,sql);
+  assert.equal(window.some(sql=>/\b(INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER|ALL)\b/.test(sql)),false,'the window role has no write grant');
+  for(const domain of ['entries','treatments'])assert(window.some(sql=>sql.startsWith('GRANT SELECT ON ')&&sql.includes('"'+layout.namespaces[domain]+'"')),domain);
+  for(const domain of ['food','activity'])assert.equal(window.some(sql=>sql.includes('"'+layout.namespaces[domain]+'"')),false,domain+' is not in the window');
+  // NOLOGIN and NOBYPASSRLS: the tenant policies bind every row it reads.
+  assert.equal(require('./bootstrap').nologinSQL(layout.roles.realtime_window),'CREATE ROLE '+windowRole+' NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION');
   assert(rows.includes('GRANT SELECT ON "'+layout.namespaces.rt_checkpoint+'"."tenant_consumer_checkpoint" TO '+role));
   assert(rows.includes('REVOKE UPDATE(checkpoint,projection,contract_digest) ON "'+layout.namespaces.rt_checkpoint+'"."tenant_consumer_checkpoint" FROM '+role));
 });

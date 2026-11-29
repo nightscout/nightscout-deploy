@@ -42,7 +42,7 @@ const connections = {
 
 function render ({ output, credentials, postgres, useAgent, sourceCommit }) {
   const plan = require('./config'), l = plan.layout();
-  const seeded = require('./credentials').read(credentials, Object.keys(l.roles));
+  const seeded = require('./credentials').read(credentials, plan.loginRoleKinds(l));
   const roleURLs = require('./credentials').urls(l, seeded.postgres, postgres);
   const tokens = seeded.vault;
   const signing = useAgent ? null : require('./credentials').signing(credentials);

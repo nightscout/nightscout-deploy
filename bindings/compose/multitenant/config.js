@@ -4,6 +4,11 @@
 const clinical = Object.freeze(['entries','treatments','devicestatus','profile','food','activity']);
 const ordered = Object.freeze(['entries','treatments','devicestatus','profile','food']);
 const serviceRoles = Object.freeze(['api','realtime','evaluator','tenant-admin']);
+// Layout roles with no login and no credential: the realtime window role (core
+// lib/storage/realtime-window-role.js) is NOLOGIN; core grants it its reads and
+// grants it to the realtime login WITH INHERIT TRUE, SET FALSE.
+const NOLOGIN_ROLE_KINDS = Object.freeze(['realtime_window']);
+const loginRoleKinds = l => Object.keys(l.roles).filter(kind => !NOLOGIN_ROLE_KINDS.includes(kind));
 const { A, B, tenantCount, tenantIds, tenantAlias } = require('./demo-tenants');
 const subject = '000000000000000000000001';
 function quote(name) {
@@ -45,7 +50,7 @@ function catalogues(env = process.env) {
 function layout(prefix = 'nsdemo', env = process.env) {
   quote(prefix);
   if (prefix.length > 24) throw new TypeError('Deployment prefix too long');
-  const names = ['api','readiness','realtime','evaluator','alarm','suppression','outbox','owner_writer','owner_reader','owner_credentials','owner_settings','root_writer','operator','provisioner','display_reader','activity_reader','ownership_operator','connector_writer','management_issuer','ui_registry',
+  const names = ['api','readiness','realtime','evaluator','alarm','suppression','outbox','owner_writer','owner_reader','owner_credentials','owner_settings','root_writer','operator','provisioner','display_reader','activity_reader','ownership_operator','connector_writer','management_issuer','ui_registry',...NOLOGIN_ROLE_KINDS,
     ...serviceRoles.map(name=>'lifetime_'+name.replace('-','_'))];
   const namespaces = Object.fromEntries(Object.keys(catalogues(env)).map(name=>[name,prefix+'_'+name]));
   const keys = storageKeysNamespace(env);
@@ -74,4 +79,4 @@ function lifecycle(l) {
   return {namespaces:Object.fromEntries(Object.entries(l.namespaces).filter(([name])=>!['control','registry','pool'].includes(name)).map(([name,namespace])=>[aliases[name]||name,namespace])),
     catalogues:Object.entries(tables).map(([name,tables])=>({kind:aliases[name]||name,candidate:selected[name],tables,secrets:name==='secrets'?['secret_records']:[]}))};
 }
-module.exports={A,B,subject,tenantCount,tenantIds,tenantAlias,clinical,ordered,serviceRoles,quote,nativeSelection,storageKeysNamespace,catalogues,layout,insertionGrants,grants,lifecycle};
+module.exports={A,B,subject,tenantCount,tenantIds,tenantAlias,clinical,ordered,serviceRoles,NOLOGIN_ROLE_KINDS,loginRoleKinds,quote,nativeSelection,storageKeysNamespace,catalogues,layout,insertionGrants,grants,lifecycle};
