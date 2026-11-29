@@ -181,8 +181,27 @@
     if c.postgresDataChecksums != null then { enabled: c.postgresDataChecksums, basis: 'authored' }
     else { enabled: lab, basis: if lab then 'lab-or-capacity-default' else 'standard-default' },
 
+  // The merged inputs, with evaluator K resolved from the tenant roster (C5(3), C5(6)): when
+  // evaluatorTenantsPerSlice (served tenants per evaluator slice) is set and slices.evaluator is not
+  // authored, slices.evaluator = ceil(tenantCount / evaluatorTenantsPerSlice). An authored
+  // slices.evaluator is the operator override. Neither set: K = 1 (the default). A derived K above 32
+  // refuses the render; raise the target or author slices.evaluator. K changes only by a planned
+  // restart (C5(3)): a roster change that moves the derived K is a K change.
+  config(overrides)::
+    local c = std.mergePatch($.defaults, overrides);
+    local target = std.get(c, 'evaluatorTenantsPerSlice', null);
+    local authoredSlices = std.get(overrides, 'slices', null);
+    local authored = std.isObject(authoredSlices) && std.objectHas(authoredSlices, 'evaluator');
+    assert target == null || (std.isNumber(target) && target == std.floor(target) && target >= 1) :
+      'evaluatorTenantsPerSlice must be null or a positive integer';
+    local derived = if target == null then null else std.max(1, std.ceil(c.tenantCount / target));
+    assert derived == null || authored || derived <= 32 :
+      'evaluatorTenantsPerSlice ' + target + ' at tenantCount ' + c.tenantCount + ' derives evaluator K ' + derived +
+      ', above 32: the target must be at least ' + std.ceil(c.tenantCount / 32) + ', or author slices.evaluator';
+    if derived == null || authored then c else c + { slices+: { evaluator: derived } },
+
   raw(overrides):: {
-    local c = std.mergePatch($.defaults, overrides),
+    local c = $.config(overrides),
     local ns = c.namespace,
     local plan = (import 'connection-budget.libsonnet').plan(c),
     local clinicalReserved = plan.clinicalReserved,
@@ -866,7 +885,7 @@
 
   // Platform binding only: no role document construction or application lifecycle logic here.
   new(overrides)::
-    local c = std.mergePatch($.defaults, overrides);
+    local c = $.config(overrides);
     local original = $.raw(overrides);
     local budget = import 'connection-budget.libsonnet';
     local plan = budget.plan(c);

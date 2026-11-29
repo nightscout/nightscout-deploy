@@ -55,7 +55,7 @@ evaluator receives `NS_REALTIME_SLICE_PEERS` in ordinal order. At K=1 none of th
 
 ## Evaluator K
 
-`slices.evaluator` (default 1, at most 8) sets the evaluator StatefulSet's `replicas` and its
+`slices.evaluator` (default 1, at most 32) sets the evaluator StatefulSet's `replicas` and its
 one environment value `NS_EVALUATOR_SLICES` (decision `statefulset-ordinal-scaling`). The
 StatefulSet is governed by the headless `evaluator` Service on 19002, so Pod `evaluator-<i>` is
 `evaluator-<i>.evaluator`. At K=1 the one Pod is the unsliced evaluator.
@@ -64,6 +64,15 @@ At K>1 each Pod derives its ordinal and slice from its hostname and K. There is 
 downward-API field and no per-ordinal Service. A Pod whose ordinal is K or more owns nothing and is
 not refused; keeping `replicas` equal to K is the binding's job. Compose takes the same path by
 giving each evaluator service `hostname: evaluator-<i>` and the alias `evaluator-<i>.evaluator`.
+
+**K from the roster (C5(3)).** `evaluatorTenantsPerSlice` is the planned number of served tenants
+per evaluator slice. When it is set and `slices.evaluator` is not authored, the binding derives
+`slices.evaluator = ceil(tenantCount / evaluatorTenantsPerSlice)`; an authored `slices.evaluator` is the
+operator override and wins. With neither, K is 1. Evaluator K is 1 to 32 (C5(6)): a derived K above 32
+refuses the render and names the smallest target that fits (`ceil(tenantCount / 32)`, 313 at 10,000
+tenants). The target comes from the capacity runs (the evaluator stage's level, C5(3) and C5(7)); the
+binding has no default for it. A roster change that moves the derived K is a K change: plan it as a
+restart and seed with the new K (below). The render inventory reports the resolved `slices`.
 
 - **Seed with the same K:** `NS_EVALUATOR_WORKERS=K scripts/secrets.sh seed ...` (the inventory's
   `seed.environment` names it). Bootstrap records K; changing K needs a fresh namespace.

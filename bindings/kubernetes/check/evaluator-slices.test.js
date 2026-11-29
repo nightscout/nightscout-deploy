@@ -120,3 +120,25 @@ test('evaluator heap ceiling invariant: green as rendered, red without the flag 
   assert.equal(authored.status, 0, authored.error);
   assert.match(checks(manifests(authored.value), authored.inventory, composeDir, {}).filter(x => x.failures.length).map(x => x.failures.join('; ')).join('\n'), /must be at or above its memory request \(11Gi\)/, 'raise evaluatorMemory or heapHeadroom instead');
 });
+
+test('evaluator K from the roster: ceil(tenantCount / evaluatorTenantsPerSlice), an authored slices.evaluator overrides it, K above 32 refuses', () => {
+  const k = overrides => { const r = render(overrides); assert.equal(r.status, 0, r.error); return [r.inventory.slices.evaluator, r.value.components.evaluator.statefulset.spec.replicas, env(evaluatorOf(r.value), 'NS_EVALUATOR_SLICES').value, r.inventory.connectionBudget.evaluator.ownedPerSlice]; };
+  // C5(3): the target is served tenants per slice; the slice count follows the roster.
+  assert.deepEqual(k({ tenantCount: 3000, evaluatorTenantsPerSlice: 250 }), [12, 12, '12', 250]);
+  assert.deepEqual(k({ tenantCount: 3001, evaluatorTenantsPerSlice: 250 }), [13, 13, '13', 231]);
+  assert.deepEqual(k({ tenantCount: 10000, evaluatorTenantsPerSlice: 333 }), [31, 31, '31', 323]);
+  assert.deepEqual(k({ tenantCount: 100, evaluatorTenantsPerSlice: 250 }), [1, 1, '1', 100]);
+  // The operator override: an authored slices.evaluator wins over the target, including above the derived bound.
+  assert.deepEqual(k({ tenantCount: 3000, evaluatorTenantsPerSlice: 250, slices: { evaluator: 3 } }), [3, 3, '3', 1000]);
+  assert.deepEqual(k({ tenantCount: 10000, evaluatorTenantsPerSlice: 200, slices: { evaluator: 32 } }), [32, 32, '32', 313]);
+  // Neither set: K = 1, as before.
+  assert.deepEqual(k({ tenantCount: 3000 }), [1, 1, '1', 3000]);
+  // C5(6): evaluator K is 1..32; a derived K above it refuses and names the smallest target that fits.
+  const refused = render({ tenantCount: 10000, evaluatorTenantsPerSlice: 250 });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.error, /derives evaluator K 40, above 32: the target must be at least 313, or author slices.evaluator/);
+  assert.equal(render({ tenantCount: 10000, evaluatorTenantsPerSlice: 313 }).status, 0, '313 per slice is K = 32');
+  for (const bad of [0, 2.5, '250']) assert.match(render({ tenantCount: 3000, evaluatorTenantsPerSlice: bad }).error, /evaluatorTenantsPerSlice must be null or a positive integer/);
+  const schema = JSON.parse(fs.readFileSync(path.join(root, 'inputs.schema.json'), 'utf8'));
+  assert.deepEqual([schema.properties.evaluatorTenantsPerSlice.type, schema.properties.evaluatorTenantsPerSlice.minimum], ['integer', 1]);
+});
