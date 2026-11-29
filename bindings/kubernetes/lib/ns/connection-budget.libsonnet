@@ -61,12 +61,19 @@
     // shared memory segment ... to 1073779488 bytes: No space left on device").
     postgresShmMiB: 1024,
     postgresParallelMaintenanceWorkers: 2,
-    // Upper envelope of the measured evaluator resident-set peaks on the v2 client-model history
-    // with the window levers on (plannable-scale discovery 2026-11-21/22, 17 evaluator Pods at
-    // 223..1,032 residents): least squares 1,109.9 + 2.961 x residents MiB (R^2 0.90), intercept
-    // raised by the largest residual (632.4 MiB, K=2 at 475) so every measured peak is at or below
-    // the line. The 1,000-resident peaks sat at V8's default heap ceiling, so the slope is a floor.
-    evaluatorMemory: { baseMiB: 1745, perResidentMiB: 2.96, heapHeadroom: 1.5 },
+    // Typical use (requests-typical-scheduler-decides), refit 2026-11-29 (lane EV4 C3) from the K ladder:
+    // least squares over 18 evaluator Pod rows on kind, core 38be3da67 (lib = 624dc5852, round 3; every
+    // owned tenant resident; 3,000-tenant v2 fixture): KL 2 slices at 1,488/1,512 residents x 3 points x 2
+    // runs, KL2 3 slices at 971..1,036 x 2 runs. Mean working set = 1,483 + 4.97 x residents MiB
+    // (residual sd 40 MiB, largest 89; run-to-run spread base -3.4%, slope +0.7%). It does not subtract
+    // round 4's C1 + C2(a) saving (0.67 MiB per resident of V8 heap, measured in process, not on the
+    // ladder). Below about 400 residents the line overstates use: 200 residents on DOKS (KP2) used
+    // 1,505..1,570 MiB against 2,477 planned.
+    // heapHeadroom: the V8 heap ceiling sits at the largest measured growth of the working set over the
+    // live heap (heap-used floor), 1.392 (range 1.263..1.392 over the same rows), at every resident
+    // count: 1.392 x (253.5 + 4.4809 x residents) <= h x (1,483 + 4.97 x residents) for all residents
+    // when h >= 1.392 x 4.4809 / 4.97 = 1.2541; rounded up to 1.26.
+    evaluatorMemory: { baseMiB: 1483, perResidentMiB: 4.97, heapHeadroom: 1.26 },
     residentHeadroomZ: 4.5,
   },
 

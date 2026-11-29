@@ -168,24 +168,28 @@ K = 1, 2, 4 and 8 the budget is 205, 248, 334 and 506. An explicit `postgresMaxC
 connection above 140 to its typical request.
 
 The evaluator memory request is `baseMiB + perResidentMiB x residentMax`, with no limit. The
-defaults, 1745 and 2.96, are the upper envelope of the measured evaluator resident-set peaks on the
-v2 client-model history with the window levers on (17 evaluator Pods at 223 to 1,032 residents,
-plannable-scale discovery 2026-11-21/22): least squares gives `1110 + 2.961 x residents` MiB, and
-the intercept is raised by the largest residual (632 MiB) so that every measured peak is at or below
-the line. The model overstates small deployments (a 16-tenant smoke peaked at 490 MiB) and its slope
-is a floor: the 1,000-resident peaks sat at V8's default heap ceiling. Refit with
+defaults, 1483 and 4.97, are typical use (`requests-typical-scheduler-decides`): the least-squares
+line through the mean working set of 18 evaluator Pods on the 2026-11-29 K ladder (kind, core
+`38be3da67`, 3,000-tenant v2 history, every owned tenant resident; 2 slices at about 1,500
+residents and 3 slices at about 1,000), residual sd 40 MiB. About half of the measured Pods sit
+above the line. The defaults do not subtract round 4's evaluator saving (0.67 MiB per resident of
+V8 heap, measured in process). Below about 400 residents the line overstates use: 200 residents on
+DOKS used 1,505 to 1,570 MiB against 2,477 planned. Refit with
 `{"evaluatorMemory": {"baseMiB": ..., "perResidentMiB": ...}}`.
 
 The same plan sets the evaluator's V8 heap ceiling: the evaluator command is
 `node --max-old-space-size=<heapMiB> deploy/multitenant/entrypoint.js evaluator` with
-`heapMiB = ceil(heapHeadroom x memory request)` (`evaluatorMemory.heapHeadroom`, default 1.5, 1 to
-4). Without the flag V8's default old-space limit, about 4 GB on the 64-bit Node 24 image, ends the
+`heapMiB = ceil(heapHeadroom x memory request)` (`evaluatorMemory.heapHeadroom`, default 1.26, 1 to
+4). The default keeps the ceiling at or above 1.392 times the live heap at every resident count:
+1.392 is the largest measured working set over the V8 heap-used floor on the same ladder, and the
+floor's fit is `253.5 + 4.4809 x residents` MiB, so the headroom is at least 1.392 x 4.4809 / 4.97.
+Without the flag V8's default old-space limit, about 4 GB on the 64-bit Node 24 image, ends the
 process ("JavaScript heap out of memory", exit 139) below a larger request; that was measured on
 1,000 v2-history tenants at K=1 with the window levers off. The flag is in the command, never in
 `NODE_OPTIONS`: like the Compose private role environment, `roleEnv` refuses `NODE_OPTIONS`,
 `NODE_PATH`, `PATH`, `LD_PRELOAD` and `NS_ENV_FILE`. An authored evaluator request above the heap
 ceiling fails the `evaluator-statefulset` check; raise the model or the headroom instead. At 10,000
-tenants and K=8 the render plans 1,399 residents, a 5,887 MiB request and an 8,831 MiB heap ceiling
+tenants and K=8 the render plans 1,399 residents, an 8,437 MiB request and a 10,631 MiB heap ceiling
 per evaluator. The ceiling is not a container limit: an evaluator that grows towards it uses memory
 above its request.
 `PREDICTIONS_MAX_SIZE`, the single-site cap on each OpenAPS prediction curve an API v1 device

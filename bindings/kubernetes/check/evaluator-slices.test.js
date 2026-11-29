@@ -114,9 +114,9 @@ test('evaluator heap ceiling invariant: green as rendered, red without the flag 
   container.command = ['node', 'deploy/multitenant/entrypoint.js', 'evaluator'];
   assert.match(failing(r.value), /planned V8 heap ceiling/, 'no flag: V8 default ceiling');
   container.command = command;
-  container.resources.requests.memory = '9Gi';
-  assert.match(failing(r.value), /heap ceiling \(8831 MiB\) must be at or above its memory request \(9Gi\)/);
-  const authored = render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 8, realtime: 8 }, resources: { evaluator: { requests: { memory: '9Gi' } } } });
+  container.resources.requests.memory = '11Gi';
+  assert.match(failing(r.value), /heap ceiling \(10631 MiB\) must be at or above its memory request \(11Gi\)/);
+  const authored = render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 8, realtime: 8 }, resources: { evaluator: { requests: { memory: '11Gi' } } } });
   assert.equal(authored.status, 0, authored.error);
-  assert.match(checks(manifests(authored.value), authored.inventory, composeDir, {}).filter(x => x.failures.length).map(x => x.failures.join('; ')).join('\n'), /must be at or above its memory request \(9Gi\)/, 'raise evaluatorMemory or heapHeadroom instead');
+  assert.match(checks(manifests(authored.value), authored.inventory, composeDir, {}).filter(x => x.failures.length).map(x => x.failures.join('; ')).join('\n'), /must be at or above its memory request \(11Gi\)/, 'raise evaluatorMemory or heapHeadroom instead');
 });
