@@ -22,6 +22,8 @@ test('operator config refuses a public target, shared lock and missing explicit 
   const noBound = config(); delete noBound.drainTimeoutMs;
   assert.throws(() => validateConfig(noBound, env), { code: 'COMPOSE_OPERATOR_CONFIG_REFUSED' });
   assert.equal(validateConfig(config(), env).drainTimeoutMs, 5000);
+  // legacy-topology-retirement: the intakeProfile selection is refused; nativeSelection is the only shape.
+  assert.throws(() => validateConfig({ ...config(), intakeProfile: {} }, env), { code: 'COMPOSE_OPERATOR_CONFIG_REFUSED' });
 });
 
 test('operator CLI requires an explicit tenant, private directory and exact restore digest', () => {

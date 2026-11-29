@@ -15,7 +15,7 @@ const exact = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && Ob
 function validateConfig (value, env = process.env, requireTokens = true) {
   operationPlacement(env);
   const registryTarget = value?.version === 3;
-  if (!exact(value, ['version', ...(registryTarget ? [] : ['tenants']), 'apiOrigin', 'control', 'namespaces', 'catalogues', 'drainTimeoutMs', ...(Object.hasOwn(value || {}, 'intakeProfile') ? ['intakeProfile'] : []), ...(Object.hasOwn(value || {}, 'nativeSelection') ? ['nativeSelection'] : [])]) || ![1,2,3].includes(value.version) || value.version===2&&(value.nativeSelection===undefined||value.intakeProfile!==undefined) ||
+  if (!exact(value, ['version', ...(registryTarget ? [] : ['tenants']), 'apiOrigin', 'control', 'namespaces', 'catalogues', 'drainTimeoutMs', ...(Object.hasOwn(value || {}, 'nativeSelection') ? ['nativeSelection'] : [])]) || ![1,2,3].includes(value.version) || value.version===2&&value.nativeSelection===undefined ||
       !Number.isSafeInteger(value.drainTimeoutMs) || value.drainTimeoutMs < 1 || value.drainTimeoutMs > 2147483647 ||
       !registryTarget && (!Array.isArray(value.tenants) || value.tenants.length !== 2 ||
       !value.tenants.every(t => exact(t, ['id', 'host', 'tokenEnv']) && UUID.test(t.id) && /^[a-z0-9.-]+$/.test(t.host) &&
@@ -23,7 +23,7 @@ function validateConfig (value, env = process.env, requireTokens = true) {
       new Set(value.tenants.map(t => t.id)).size !== 2 || new Set(value.tenants.map(t => t.host)).size !== 2) ||
       !exact(value.control, ['namespace', ...(registryTarget ? [] : ['locks']), ...(Object.hasOwn(value.control || {}, 'registry') ? ['registry'] : [])]) || !validName(value.control.namespace) ||
       value.control.registry !== undefined && (!exact(value.control.registry, ['namespace']) || !validName(value.control.registry.namespace)) ||
-      registryTarget && (!value.control.registry || value.intakeProfile !== undefined) ||
+      registryTarget && !value.control.registry ||
       !registryTarget && (!Array.isArray(value.control.locks) || value.control.locks.length !== 2 ||
       !value.control.locks.every(row => exact(row, ['tenant', 'key']) && value.tenants.some(t => t.id === row.tenant) &&
         typeof row.key === 'string' && /^[1-9][0-9]{0,18}$/.test(row.key) && BigInt(row.key) <= 9223372036854775807n) ||
@@ -43,18 +43,16 @@ function validateConfig (value, env = process.env, requireTokens = true) {
   if (origin.origin !== value.apiOrigin || !['api', 'api-internal'].includes(origin.hostname) || origin.protocol !== 'http:' || origin.username || origin.password ||
       !['postgres:', 'postgresql:'].includes(pg.protocol) || !pg.username || !pg.password || !pg.pathname.slice(1) || pg.hash ||
       [...pg.searchParams.keys()].some(k => k !== 'sslmode')) throw fail('COMPOSE_OPERATOR_CONFIG_REFUSED');
-  let intakeProfile,nativeSelection;
+  let nativeSelection;
   try {
-    if(value.intakeProfile!==undefined&&value.nativeSelection!==undefined)throw fail('COMPOSE_OPERATOR_CONFIG_REFUSED');
     if(value.nativeSelection!==undefined){
       const native=require('../../lib/tenant-lifecycle/native-selection');nativeSelection=native.bind(native.create(value.nativeSelection),value.control.namespace);
       if(nativeSelection.binding.namespace!==value.namespaces.evaluator_checkpoint)throw fail('COMPOSE_OPERATOR_CONFIG_REFUSED');
     }
-    intakeProfile = require('../../lib/tenant-lifecycle/generation-domain').bind(value.intakeProfile, value.control.namespace, value.tenants?.map(row => row.id));
   }
   catch { throw fail('COMPOSE_OPERATOR_CONFIG_REFUSED'); }
-  const plain = { ...value }; delete plain.intakeProfile; delete plain.nativeSelection;
-  return { ...structuredClone(plain), ...(intakeProfile ? { intakeProfile } : {}),...(nativeSelection?{nativeSelection}:{}) };
+  const plain = { ...value }; delete plain.nativeSelection;
+  return { ...structuredClone(plain), ...(nativeSelection?{nativeSelection}:{}) };
 }
 
 function loadConfig (file = process.env.NS_OPERATOR_CONFIG || '/run/ns-config/config.json', env = process.env) {
@@ -152,7 +150,7 @@ function operationPlacement(env = process.env) {
   return null;
 }
 function selectionOptions (config) {
-  return config.nativeSelection ? { nativeSelection: config.nativeSelection } : config.intakeProfile ? { intakeProfile: config.intakeProfile } : {};
+  return config.nativeSelection ? { nativeSelection: config.nativeSelection } : {};
 }
 
 function exportTenant (lifecycle, connection, config, tenant, sourceCommit) {
