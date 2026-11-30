@@ -1,7 +1,7 @@
 'use strict';
 // Offline render check: storageKeysNamespace reaches the bootstrap, api, evaluator and realtime only
 // (realtime reads the lean clinical tables through its window role).
-// null renders the document-backed deployment unchanged.
+// The namespace is mandatory (core contract C3(3), core R1-1 3ca49d801); the no-keys case is retired.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..'), inputs = JSON.parse(fs.readFileSync(path.join(root, 'environments/synthetic/inputs.json')));
 function render (overrides) {
@@ -21,13 +21,6 @@ const container = (value, role) => {
 };
 const bootstrapStep = value => value.provision.job.spec.template.spec.initContainers.find(x => x.name === 'bootstrap');
 const named = env => env.filter(x => x.name === 'NS_STORAGE_KEYS_NAMESPACE');
-test('storageKeysNamespace null leaves every role and the bootstrap without the setting', () => {
-  const base = render({});
-  assert.equal(base.status, 0, base.error);
-  assert.deepEqual(named(bootstrapStep(base.value).env), []);
-  assert.equal(base.value.inventory.storageKeysNamespace, undefined);
-  for (const role of ['api', 'evaluator', 'realtime', 'tenant-admin']) assert.deepEqual(named(container(base.value, role).env), [], role);
-});
 test('storageKeysNamespace reaches the bootstrap, api, evaluator and realtime, and no other role', () => {
   const base = render({}), r = render({ storageKeysNamespace: 'nsdemo_storagekeys' });
   assert.equal(r.status, 0, r.error);

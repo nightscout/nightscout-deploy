@@ -95,9 +95,9 @@
     // appended after the binding's own rows: diagnostics and profiling switches only.
     roleEnv: {},
     // Lean clinical storage (core increment 2): the explicitly named installation key schema shared by
-    // entries and treatments. null keeps the document-backed catalogues; a name is passed to the
+    // entries and treatments. mandatory (core contract C3(3)); the name is passed to the
     // bootstrap and to the api, evaluator and realtime as NS_STORAGE_KEYS_NAMESPACE.
-    storageKeysNamespace: null,
+    storageKeysNamespace: 'nsdemo_storage_keys',
     // PostgreSQL data checksums at initdb (decision fixture-data-checksums, 2026-11-25): storage corruption is then
     // detected by PostgreSQL when it reads a page. null: on for lab and capacity renders (profile
     // 'existing-capacity' or labMetrics enabled), off otherwise, so the standard (production) render is unchanged.
@@ -784,9 +784,9 @@
                   { name: 'NS_POSTGRES_DATABASE', value: 'nightscout_compose_test' },
                   { name: 'NS_POSTGRES_PASSWORD_FILE', value: '/run/secrets/postgres-password' },
                   { name: 'NS_CREDENTIALS_DIR', value: '/run/ns-credentials' },
-                ] + (if c.storageKeysNamespace == null then [] else [
+                ] + [
                   { name: 'NS_STORAGE_KEYS_NAMESPACE', value: c.storageKeysNamespace },
-                ])),
+                ]),
               ],
               containers: [
                 step('vault-kubernetes-auth', ['node', '/run/ns-overlay/vault-kubernetes-auth.js', 'provision'], [
@@ -969,7 +969,7 @@
         [if (import 'lab-metrics.libsonnet').enabled(c) then 'labMetrics']: { enabled: true, images: (import 'lab-metrics.libsonnet').settings(c).images },
         profile: c.profile,
         postgresDataChecksums: $.postgresDataChecksums(c),
-        [if c.storageKeysNamespace != null then 'storageKeysNamespace']: c.storageKeysNamespace,
+        storageKeysNamespace: c.storageKeysNamespace,
         apiReplicas: c.apiReplicas,
         inputTransport: c.inputTransport,
         [if (import 'edge-configuration.libsonnet').selected(c.edge) then 'edgeConfiguration']: (import 'edge-configuration.libsonnet').record(c.edge),
