@@ -1,5 +1,6 @@
 'use strict';
-// Offline render check: storageKeysNamespace reaches the bootstrap, api and evaluator only.
+// Offline render check: storageKeysNamespace reaches the bootstrap, api, evaluator and realtime only
+// (realtime reads the lean clinical tables through its window role).
 // null renders the document-backed deployment unchanged.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..'), inputs = JSON.parse(fs.readFileSync(path.join(root, 'environments/synthetic/inputs.json')));
@@ -27,12 +28,12 @@ test('storageKeysNamespace null leaves every role and the bootstrap without the 
   assert.equal(base.value.inventory.storageKeysNamespace, undefined);
   for (const role of ['api', 'evaluator', 'realtime', 'tenant-admin']) assert.deepEqual(named(container(base.value, role).env), [], role);
 });
-test('storageKeysNamespace reaches the bootstrap, api and evaluator, and no other role', () => {
+test('storageKeysNamespace reaches the bootstrap, api, evaluator and realtime, and no other role', () => {
   const base = render({}), r = render({ storageKeysNamespace: 'nsdemo_storagekeys' });
   assert.equal(r.status, 0, r.error);
   const row = [{ name: 'NS_STORAGE_KEYS_NAMESPACE', value: 'nsdemo_storagekeys' }];
   assert.equal(r.value.inventory.storageKeysNamespace, row[0].value);
   assert.deepEqual(named(bootstrapStep(r.value).env), row);
-  for (const role of ['api', 'evaluator']) assert.deepEqual(named(container(r.value, role).env), row, role);
-  for (const role of ['realtime', 'tenant-admin']) assert.deepEqual(container(r.value, role).env, container(base.value, role).env, role + ' unchanged');
+  for (const role of ['api', 'evaluator', 'realtime']) assert.deepEqual(named(container(r.value, role).env), row, role);
+  for (const role of ['tenant-admin']) assert.deepEqual(container(r.value, role).env, container(base.value, role).env, role + ' unchanged');
 });

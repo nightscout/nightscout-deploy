@@ -96,7 +96,7 @@
     roleEnv: {},
     // Lean clinical storage (core increment 2): the explicitly named installation key schema shared by
     // entries and treatments. null keeps the document-backed catalogues; a name is passed to the
-    // bootstrap and to the api and evaluator as NS_STORAGE_KEYS_NAMESPACE.
+    // bootstrap and to the api, evaluator and realtime as NS_STORAGE_KEYS_NAMESPACE.
     storageKeysNamespace: null,
     // PostgreSQL data checksums at initdb (decision fixture-data-checksums, 2026-11-25): storage corruption is then
     // detected by PostgreSQL when it reads a page. null: on for lab and capacity renders (profile
