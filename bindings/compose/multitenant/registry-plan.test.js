@@ -51,7 +51,7 @@ test('maintained capture and typed completed delivery replace the retired feed r
   assert.equal(layout.roles.feed_reader,undefined);assert.equal(layout.roles.feed_listener,undefined);
   assert.equal(realtime.completedOutput.namespace,layout.namespaces.eval_checkpoint);
   assert.equal(realtime.completedOutput.consumer,evaluator.consumer);
-  assert.deepEqual(Object.keys(realtime.postgres.namespaces).sort(),['checkpoint','clock']);
+  assert.deepEqual(Object.keys(realtime.postgres.namespaces).sort(),['checkpoint','clock','devicestatus','entries','profile','storageKeys','treatments']);
   for(const role of ['evaluator','realtime']){
     const config=docs.configs[role];
     for(const key of ['changeFeed','recoveryIntervalMs','settingsRefreshMs'])assert.equal(Object.hasOwn(config,key),false,role+': '+key);
