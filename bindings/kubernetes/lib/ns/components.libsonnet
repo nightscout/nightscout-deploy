@@ -18,6 +18,9 @@
   // grace must hold it plus core's shutdown bound (lib/cli/commands/multitenant.js SHUTDOWN_BOUND_MS, 10 s).
   apiPreStopSeconds:: 5,
   coreShutdownBoundSeconds:: 10,
+  // Pacing of evaluator and realtime rolling updates (StatefulSet minReadySeconds). A constant, not a
+  // binding input; the round-5 restart segment (K5) reports whether first loads still overlap.
+  sliceMinReadySeconds:: 15,
   ordinal:: ['realtime', 'evaluator'],
   render(raw, c)::
     local lab = import 'lab-metrics.libsonnet';
@@ -120,6 +123,9 @@
           // Slices carry no start order; Pods start and stop independently.
           podManagementPolicy: 'Parallel',
           updateStrategy: { type: 'RollingUpdate' },
+          // A rolling update waits this long after a replaced Pod is ready before the next, so the
+          // restarted slices' first loads do not overlap (D6 H12b, maintainer 2026-11-30).
+          minReadySeconds: $.sliceMinReadySeconds,
           selector: { matchLabels: label(role) },
           template: { metadata: { labels: label(role) }, spec: spec(role) },
         },

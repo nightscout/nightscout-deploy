@@ -37,7 +37,9 @@ test('api rolls with maxUnavailable 0, a preStop sleep inside the grace, apiRepl
     assert.deepEqual(container.lifecycle, { preStop: { sleep: { seconds: 5 } } });
     assert.ok(api.spec.template.spec.terminationGracePeriodSeconds > 5 + 10);
     for (const role of ['evaluator', 'realtime']) {
-      for (const c of r.value.components[role].statefulset.spec.template.spec.containers) assert.equal(c.lifecycle, undefined, role);
+      const set = r.value.components[role].statefulset;
+      for (const c of set.spec.template.spec.containers) assert.equal(c.lifecycle, undefined, role);
+      assert.equal(set.spec.minReadySeconds, 15, role);
     }
     assert.equal(api.spec.replicas, overrides.apiReplicas || 2);
     const pdb = r.value.components.api.disruptionBudget;
@@ -59,6 +61,8 @@ test('red controls: Recreate api, one api replica, a missing PDB, other rolling 
   assert.deepEqual(broken(v => { delete v.components.api.deployment.spec.strategy.rollingUpdate; }), ['api-rolling-update']);
   assert.deepEqual(broken(v => { for (const c of v.components.api.deployment.spec.template.spec.containers) delete c.lifecycle; }), ['api-rolling-update']);
   assert.deepEqual(broken(v => { v.components.api.deployment.spec.template.spec.terminationGracePeriodSeconds = 15; }), ['api-rolling-update']);
+  assert.deepEqual(broken(v => { delete v.components.evaluator.statefulset.spec.minReadySeconds; }), ['slice-rollout-pacing']);
+  assert.deepEqual(broken(v => { delete v.components.realtime.statefulset.spec.minReadySeconds; }), ['slice-rollout-pacing']);
   assert.deepEqual(broken(v => { v.components['tenant-admin'].deployment.spec.strategy = { type: 'RollingUpdate' }; }), ['no-overlap-update']);
   const one = render({ apiReplicas: 1 });
   assert.notEqual(one.status, 0);

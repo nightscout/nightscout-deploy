@@ -244,6 +244,12 @@ function checks (all, inventory, composeDir, envMain) {
     if (!admin || admin.spec.replicas !== 1 || (admin.spec.strategy || {}).type !== 'Recreate') fail('Deployment/tenant-admin must be one Recreate replica');
   });
 
+  run('slice-rollout-pacing', fail => {
+    // D6 H12b: evaluator and realtime StatefulSets pace a rolling update by minReadySeconds.
+    for (const w of workloads) if (w.kind === 'StatefulSet' && ['evaluator', 'realtime'].includes(w.metadata.name) &&
+      !(Number.isSafeInteger(w.spec.minReadySeconds) && w.spec.minReadySeconds > 0)) fail(id(w) + ' must set minReadySeconds');
+  });
+
   run('api-rolling-update', fail => {
     // C5 (api-rolling-update, amended 2026-11-30): RollingUpdate with maxUnavailable 0 and default
     // surge, two or more replicas, a preStop sleep on the api container that the grace period holds
