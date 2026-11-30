@@ -34,7 +34,8 @@ operator-supplied, verified registry references or another explicitly qualified 
 
 Core derives role configuration and authority from declared settings and installed catalogue grants.
 The binding supplies deployment addresses and scoped credential files.
-api uses the default RollingUpdate with no custom drain or `preStop`; the other Deployments use
+api uses RollingUpdate with `maxUnavailable: 0` and a 5 s `preStop` sleep (the Pod keeps serving while
+its endpoint leaves the Service, then drains on SIGTERM; C5); the other Deployments use
 Recreate, StatefulSets the ordinary rolling update, and no HPA is generated.
 Separate experiment namespaces have separate databases/Vault state.
 

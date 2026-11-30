@@ -14,6 +14,13 @@
   // The routing proxy that sends a tenant's realtime connections to its owning Pod
   // (compose static-ownership.js, conformance-tested against core slice.js). Realtime K>1 only.
   socketEdgePort:: 1343,
+  // api preStop sleep: covers endpoint removal from the Service (kube-proxy) before SIGTERM. The Pod's
+  // grace must hold it plus core's shutdown bound (lib/cli/commands/multitenant.js SHUTDOWN_BOUND_MS, 10 s).
+  apiPreStopSeconds:: 5,
+  coreShutdownBoundSeconds:: 10,
+  // Pacing of evaluator and realtime rolling updates (StatefulSet minReadySeconds). A constant, not a
+  // binding input; the round-5 restart segment (K5) reports whether first loads still overlap.
+  sliceMinReadySeconds:: 15,
   ordinal:: ['realtime', 'evaluator'],
   render(raw, c)::
     local lab = import 'lab-metrics.libsonnet';
@@ -22,6 +29,7 @@
     local plan = (import 'connection-budget.libsonnet').plan(c);
     local roles = std.objectFields($.ports);
     assert c.inputTransport == 'writer-driven' : 'inputTransport must be writer-driven';
+    assert c.terminationGraceSeconds > $.apiPreStopSeconds + $.coreShutdownBoundSeconds : 'terminationGraceSeconds must exceed the api preStop sleep plus the core shutdown bound (' + ($.apiPreStopSeconds + $.coreShutdownBoundSeconds) + ' s)';
     assert std.isNumber(c.apiReplicas) && c.apiReplicas == std.floor(c.apiReplicas) && c.apiReplicas >= 2 && c.apiReplicas <= 16 : 'apiReplicas must be an integer 2..16 (api-rolling-update)';
     local k = c.slices.realtime;
     local e = c.slices.evaluator;
@@ -86,7 +94,11 @@
           // cannot recover the datastore within its bound exits on its own (datastore-loss-recover-in-place).
           livenessProbe: { httpGet: { path: '/healthz/live', port: 'int-role' }, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6 },
           volumeMounts: [v for v in x.volumeMounts if std.member(keep, v.name)],
-        } for x in source.containers if x.name == role],
+        } + (if role == 'api' then {
+          // Rolling restart (RS, maintainer 2026-11-30): the terminating api Pod keeps serving while its
+          // endpoint leaves the Service, then gets SIGTERM and drains its requests in flight (core).
+          lifecycle: { preStop: { sleep: { seconds: $.apiPreStopSeconds } } },
+        } else {}) for x in source.containers if x.name == role],
         volumes: [v for v in source.volumes if std.member(keep, v.name)],
       };
     local service(name, role, ports, early=false) = {
@@ -111,14 +123,19 @@
           // Slices carry no start order; Pods start and stop independently.
           podManagementPolicy: 'Parallel',
           updateStrategy: { type: 'RollingUpdate' },
+          // A rolling update waits this long after a replaced Pod is ready before the next, so the
+          // restarted slices' first loads do not overlap (D6 H12b, maintainer 2026-11-30).
+          minReadySeconds: $.sliceMinReadySeconds,
           selector: { matchLabels: label(role) },
           template: { metadata: { labels: label(role) }, spec: spec(role) },
         },
       } else {
         apiVersion: 'apps/v1', kind: 'Deployment', metadata: meta(role, role),
-        // api: the Kubernetes default RollingUpdate (25% surge, 25% unavailable) with no custom
-        // drain (decision api-rolling-update); tenant-admin keeps one Recreate replica.
-        spec: { replicas: if role == 'api' then c.apiReplicas else 1, strategy: { type: if role == 'api' then 'RollingUpdate' else 'Recreate' },
+        // api: RollingUpdate that never takes a serving replica away before its replacement is ready
+        // (maxUnavailable 0, default surge), with the preStop sleep above (C5); tenant-admin keeps one
+        // Recreate replica.
+        spec: { replicas: if role == 'api' then c.apiReplicas else 1,
+          strategy: if role == 'api' then { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0 } } else { type: 'Recreate' },
           selector: { matchLabels: label(role) },
           template: { metadata: { labels: label(role) }, spec: spec(role) } },
       };

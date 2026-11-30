@@ -244,16 +244,27 @@ function checks (all, inventory, composeDir, envMain) {
     if (!admin || admin.spec.replicas !== 1 || (admin.spec.strategy || {}).type !== 'Recreate') fail('Deployment/tenant-admin must be one Recreate replica');
   });
 
+  run('slice-rollout-pacing', fail => {
+    // D6 H12b: evaluator and realtime StatefulSets pace a rolling update by minReadySeconds.
+    for (const w of workloads) if (w.kind === 'StatefulSet' && ['evaluator', 'realtime'].includes(w.metadata.name) &&
+      !(Number.isSafeInteger(w.spec.minReadySeconds) && w.spec.minReadySeconds > 0)) fail(id(w) + ' must set minReadySeconds');
+  });
+
   run('api-rolling-update', fail => {
-    // Decision api-rolling-update: the default RollingUpdate (no custom parameters, no preStop),
-    // two or more replicas, and a PodDisruptionBudget that selects the api Pods.
+    // C5 (api-rolling-update, amended 2026-11-30): RollingUpdate with maxUnavailable 0 and default
+    // surge, two or more replicas, a preStop sleep on the api container that the grace period holds
+    // together with core's shutdown bound, and a PodDisruptionBudget that selects the api Pods.
     const api = workloads.filter(w => w.kind === 'Deployment' && w.metadata.name === 'api');
     if (api.length !== 1) { fail('one Deployment/api expected'); return; }
     const w = api[0], strategy = w.spec.strategy || {};
-    if (strategy.type !== 'RollingUpdate' || strategy.rollingUpdate !== undefined) fail(id(w) + ' must use the default RollingUpdate strategy');
+    const rolling = strategy.rollingUpdate || {};
+    if (strategy.type !== 'RollingUpdate' || rolling.maxUnavailable !== 0 || Object.keys(rolling).some(k => k !== 'maxUnavailable')) fail(id(w) + ' must use RollingUpdate with maxUnavailable 0 and the default surge');
     if (!Number.isSafeInteger(w.spec.replicas) || w.spec.replicas < 2) fail(id(w) + ' must have two or more replicas');
     if (inventory.apiReplicas !== undefined && w.spec.replicas !== inventory.apiReplicas) fail(id(w) + ' replicas must be apiReplicas');
-    for (const c of containersOf(podSpec(w))) if (c.lifecycle?.preStop) fail(id(w) + ' container ' + c.name + ' has a preStop hook');
+    const container = containersOf(podSpec(w)).find(c => c.name === 'api');
+    const sleep = container?.lifecycle?.preStop?.sleep?.seconds;
+    if (!Number.isSafeInteger(sleep) || sleep < 1) fail(id(w) + ' container api must have a preStop sleep');
+    else if (!(podSpec(w).terminationGracePeriodSeconds > sleep + 10)) fail(id(w) + ' terminationGracePeriodSeconds must exceed the preStop sleep plus the 10 s core shutdown bound');
     const pdbs = all.filter(m => m.kind === 'PodDisruptionBudget' && selects(m.spec.selector?.matchLabels, podLabels(w)));
     if (pdbs.length !== 1) fail('exactly one PodDisruptionBudget must select the api Pods (found ' + pdbs.length + ')');
     else if (pdbs[0].spec.maxUnavailable === undefined && pdbs[0].spec.minAvailable === undefined) fail(id(pdbs[0]) + ' sets no availability bound');
