@@ -104,10 +104,10 @@ test('evaluator K=9,16,20,32 with realtime K=8: max_connections is the budget, w
     assert.match(under.error, new RegExp('below the connection budget ' + budget));
   }
   assert.deepEqual(table, [
-    [9, 558, 1253, '5454Mi', 8181, '1992Mi'],
-    [16, 719, 734, '3918Mi', 5877, '2314Mi'],
-    [20, 811, 599, '3519Mi', 5279, '2498Mi'],
-    [32, 1087, 391, '2903Mi', 4355, '3050Mi'],
+    [9, 558, 1253, '7711Mi', 9716, '1992Mi'],
+    [16, 719, 734, '5131Mi', 6466, '2314Mi'],
+    [20, 811, 599, '4461Mi', 5621, '2498Mi'],
+    [32, 1087, 391, '3427Mi', 4319, '3050Mi'],
   ]);
   const over = render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 33, realtime: 8 } });
   assert.notEqual(over.status, 0);
@@ -195,10 +195,10 @@ test('evaluator memory request and resident limit bound the busiest slice, not t
     assert.deepEqual(envOf(evaluator, 'NS_EVALUATOR_RESIDENT_MAX'), [String(bound)]);
     assert.ok(bound >= Math.ceil(mean), 'never below the mean');
     if (k === 1) assert.equal(bound, tenants, 'K=1 owns every tenant');
-    const request = Math.ceil(1745 + 2.96 * bound);
+    const request = Math.ceil(1483 + 4.97 * bound);
     assert.equal(evaluator.resources.requests.memory, request + 'Mi');
     assert.equal(evaluator.resources.limits, undefined, 'requests only, no limit');
-    assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=' + Math.ceil(1.5 * request), 'deploy/multitenant/entrypoint.js', 'evaluator']);
+    assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=' + Math.ceil(1.26 * request), 'deploy/multitenant/entrypoint.js', 'evaluator']);
     // Occupancy: hash-owned rosters (any ids) fit the rendered limit.
     for (const label of ['a', 'b', 'c']) assert.equal(shortfall(r, roster(tenants, label), k), 0, `${tenants}/${k}/${label}`);
   }
@@ -215,7 +215,7 @@ test('evaluator memory request and resident limit bound the busiest slice, not t
   const refit = render({ tenantCount: 10000, slices: { evaluator: 8, realtime: 8 }, evaluatorMemory: { baseMiB: 210, perResidentMiB: 1.2 } });
   assert.equal(refit.status, 0, refit.error);
   assert.equal(roleContainer(refit.value, 'evaluator').resources.requests.memory, Math.ceil(210 + 1.2 * 1399) + 'Mi');
-  assert.equal(heapOf(roleContainer(refit.value, 'evaluator')), Math.ceil(1.5 * Math.ceil(210 + 1.2 * 1399)), 'the heap ceiling follows a refit request');
+  assert.equal(heapOf(roleContainer(refit.value, 'evaluator')), Math.ceil(1.26 * Math.ceil(210 + 1.2 * 1399)), 'the heap ceiling follows a refit request');
   // An operator roleEnv value replaces the rendered resident limit, never duplicates it.
   const pinned = render({ tenantCount: 1000, roleEnv: { evaluator: [{ name: 'NS_EVALUATOR_RESIDENT_MAX', value: '256' }] } });
   assert.deepEqual(envOf(roleContainer(pinned.value, 'evaluator'), 'NS_EVALUATOR_RESIDENT_MAX'), ['256']);
@@ -241,18 +241,39 @@ test('evaluator V8 heap ceiling: 10k tenants at K=8 sits above the request and t
   assert.equal(r.status, 0, r.error);
   const evaluator = roleContainer(r.value, 'evaluator');
   assert.equal(residentOf(r), 1399);
-  assert.equal(evaluator.resources.requests.memory, '5887Mi', 'ceil(1745 + 2.96 x 1399)');
-  assert.equal(heapOf(evaluator), 8831, 'ceil(1.5 x 5887)');
-  assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=8831', 'deploy/multitenant/entrypoint.js', 'evaluator'], 'a node flag, entrypoint run directly');
+  assert.equal(evaluator.resources.requests.memory, '8437Mi', 'ceil(1483 + 4.97 x 1399)');
+  assert.equal(heapOf(evaluator), 10631, 'ceil(1.26 x 8437)');
+  assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=10631', 'deploy/multitenant/entrypoint.js', 'evaluator'], 'a node flag, entrypoint run directly');
   assert.ok(heapOf(evaluator) > mib(evaluator.resources.requests.memory) && heapOf(evaluator) > DEFAULT_V8_HEAP_MB);
   assert.equal(evaluator.resources.limits, undefined, 'requests only, no limit');
   assert.ok(!envOf(evaluator, 'NODE_OPTIONS').length, 'no NODE_OPTIONS');
-  // Every measured v2 peak (window levers on) is at or below the request model.
-  for (const [residents, rssMiB] of [[223, 1769.7], [252, 1843.6], [254, 1446.4], [271, 1527.3], [475, 3148.6], [525, 3219.8], [968, 4112.0], [1000, 4263.5], [1032, 4173.3]]) {
-    assert.ok(Math.ceil(1745 + 2.96 * residents) >= rssMiB, residents + ' residents: ' + rssMiB + ' MiB');
-  }
-  // Red control: the previous model (195 + 1.85 x residents) plans below the measured 1,000-resident peak.
-  assert.ok(195 + 1.85 * 1000 < 4263.5);
+});
+
+test('evaluator memory defaults are typical use on the K ladder and the heap ceiling holds its growth', () => {
+  // K ladder 2026-11-29 (KL, KL2; kind, core 38be3da67, 3,000-tenant v2 fixture, every owned tenant
+  // resident): per evaluator Pod [residents, mean working set MiB, V8 heap-used floor MiB]
+  // (artifacts k-ladder-20261129/kl2/fit.json). The request model is typical use: every row within
+  // 100 MiB of it (largest residual 89).
+  const ladder = [
+    [1488, 8831.3, 6942.0], [1512, 8998.2, 7123.0], [1488, 8837.6, 6898.8], [1512, 9002.2, 7055.8],
+    [1488, 8851.2, 6862.0], [1512, 9015.5, 7022.8], [1488, 8907.7, 6941.9], [1512, 8978.8, 7076.6],
+    [1488, 8917.3, 6871.1], [1512, 9018.5, 7087.3], [1488, 8931.6, 6806.0], [1512, 9028.4, 6989.5],
+    [1036, 6692.1, 4928.3], [971, 6303.4, 4529.5], [993, 6406.9, 4705.5],
+    [1036, 6628.1, 4944.6], [971, 6223.4, 4580.1], [993, 6498.1, 4738.4],
+  ];
+  const model = (base, slope, residents) => Math.ceil(base + slope * residents);
+  const growth = Math.max(...ladder.map(([, ws, floor]) => ws / floor));
+  assert.ok(Math.abs(growth - 1.392) < 0.001, 'largest measured working set over heap-used floor');
+  const heapGreen = (base, slope, headroom) => ladder.every(([residents, , floor]) => Math.ceil(headroom * model(base, slope, residents)) >= growth * floor);
+  const defaults = evalPlan({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 8, realtime: 8 } });
+  for (const [residents, ws] of ladder) assert.ok(Math.abs(model(defaults.baseMiB, defaults.perResidentMiB, residents) - ws) <= 100, residents + ' residents: ' + ws + ' MiB');
+  assert.ok(heapGreen(defaults.baseMiB, defaults.perResidentMiB, defaults.heapHeadroom), 'the heap ceiling holds the measured growth over every live set');
+  // At every resident count, not only the measured ones: heap-used floor fit 253.5 + 4.4809 x residents.
+  assert.ok(growth * 253.5 <= defaults.heapHeadroom * defaults.baseMiB && growth * 4.4809 <= defaults.heapHeadroom * defaults.perResidentMiB, 'heapHeadroom >= 1.392 x 4.4809 / perResidentMiB');
+  // Red controls: the previous envelope (1745 + 2.96 x residents) plans more than 2 GiB below the
+  // measured 1,500-resident use; a ceiling at the request (headroom 1) is below the growth at 1,512.
+  assert.ok(model(1745, 2.96, 1512) < 9028.4 - 2048);
+  assert.ok(!heapGreen(1483, 4.97, 1));
 });
 
 test('evaluator V8 heap ceiling: 10k tenants at K=20 (realtime K=8) renders its plan; K=33 is refused', () => {
@@ -261,8 +282,8 @@ test('evaluator V8 heap ceiling: 10k tenants at K=20 (realtime K=8) renders its 
   const evaluator = roleContainer(r.value, 'evaluator');
   assert.equal(r.value.components.evaluator.statefulset.spec.replicas, 20);
   assert.equal(residentOf(r), 599);
-  assert.equal(evaluator.resources.requests.memory, '3519Mi', 'ceil(1745 + 2.96 x 599)');
-  assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=5279', 'deploy/multitenant/entrypoint.js', 'evaluator']);
+  assert.equal(evaluator.resources.requests.memory, '4461Mi', 'ceil(1483 + 4.97 x 599)');
+  assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=5621', 'deploy/multitenant/entrypoint.js', 'evaluator']);
   assert.equal(evaluator.resources.limits, undefined, 'requests only, no limit');
   // Red control for the raised bound: K=33 is refused; realtime keeps 1..8.
   const over = render({ tenantCount: 10000, slices: { evaluator: 33, realtime: 8 } });
@@ -274,9 +295,9 @@ test('evaluator V8 heap ceiling: 10k tenants at K=20 (realtime K=8) renders its 
   // The memory plan alone (connection-budget.libsonnet) agrees with the render.
   const plan = evalPlan({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 20, realtime: 8 } });
   assert.equal(plan.residentMax, 599);
-  assert.equal(plan.memoryRequestMiB, 3519, 'ceil(1745 + 2.96 x 599)');
-  assert.equal(plan.heapMiB, 5279, 'ceil(1.5 x 3519)');
-  assert.deepEqual(plan.command, ['node', '--max-old-space-size=5279', 'deploy/multitenant/entrypoint.js', 'evaluator']);
+  assert.equal(plan.memoryRequestMiB, 4461, 'ceil(1483 + 4.97 x 599)');
+  assert.equal(plan.heapMiB, 5621, 'ceil(1.26 x 4461)');
+  assert.deepEqual(plan.command, ['node', '--max-old-space-size=5621', 'deploy/multitenant/entrypoint.js', 'evaluator']);
 });
 
 test('roleEnv cannot set NODE_OPTIONS or the other names the Compose role environment refuses', () => {

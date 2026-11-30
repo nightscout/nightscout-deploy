@@ -72,6 +72,11 @@
       }
     },
     "residentHeadroomZ": { "type": "number", "minimum": 0, "maximum": 10 },
+    "evaluatorTenantsPerSlice": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Served tenants per evaluator slice (C5(3)). When set and slices.evaluator is not authored, evaluator K = ceil(tenantCount / evaluatorTenantsPerSlice), refused above 32. An authored slices.evaluator overrides it."
+    },
     "provisionDeadlineSeconds": {
       "type": "integer",
       "minimum": 60,
