@@ -21,19 +21,21 @@ function nativeSelection(prefix = 'nsdemo') {
   return settings.nativeSelection(settings.layout({ NS_PG_PREFIX: prefix }));
 }
 // Lean clinical storage (core increment 2): one explicitly named installation key schema shared by
-// entries and treatments (NS_STORAGE_KEYS_NAMESPACE). Unset keeps the document-backed catalogues.
+// entries and treatments (NS_STORAGE_KEYS_NAMESPACE). Mandatory (core contract C3(3)); unset takes
+// the compose.yaml default name, so the binding and the compose file agree.
+const DEFAULT_STORAGE_KEYS_NAMESPACE = 'nsdemo_storage_keys';
 function storageKeysNamespace(env = process.env) {
   const value = env.NS_STORAGE_KEYS_NAMESPACE;
-  if (value === undefined || value === '') return undefined;
-  quote(value);
-  return value;
+  const name = value === undefined || value === '' ? DEFAULT_STORAGE_KEYS_NAMESPACE : value;
+  quote(name);
+  return name;
 }
 const LEAN = Object.freeze(['entries','treatments']);
 function catalogues(env = process.env) {
   const domains = require('../../lib/server/serve/postgres-domains');
   const successors = require('../../lib/server/tenant-socket-order-port').catalogues;
-  const keys = storageKeysNamespace(env) && require('../../lib/storage/lean-storage-keys');
-  const pick = name => keys && LEAN.includes(name) ? keys.domainCatalogue(name) : successors[name] || domains.get(name).catalogue;
+  const keys = require('../../lib/storage/lean-storage-keys');
+  const pick = name => LEAN.includes(name) ? keys.domainCatalogue(name) : successors[name] || domains.get(name).catalogue;
   return {...Object.fromEntries([...clinical,'settings'].map(name => [name,pick(name)])),
     authorization:require('../../lib/tenant-authorization/postgres-candidate.json'), secrets:require('../../lib/secrets/postgres-candidate.json'),
     legacy:require('../../lib/secrets/legacy-credentials-candidate.json'), access:require('../../lib/tenant-authorization/access-candidate.json'),
@@ -54,11 +56,9 @@ function layout(prefix = 'nsdemo', env = process.env) {
     ...serviceRoles.map(name=>'lifetime_'+name.replace('-','_'))];
   const namespaces = Object.fromEntries(Object.keys(catalogues(env)).map(name=>[name,prefix+'_'+name]));
   const keys = storageKeysNamespace(env);
-  if (keys !== undefined) {
-    // Core deployment-settings.layout applies the same checks to the serving roles' value.
-    if (Object.values(namespaces).includes(keys)) throw new TypeError('NS_STORAGE_KEYS_NAMESPACE must identify a separate schema');
-    namespaces.storageKeys = keys;
-  }
+  // Core deployment-settings.layout applies the same checks to the serving roles' value.
+  if (Object.values(namespaces).includes(keys)) throw new TypeError('NS_STORAGE_KEYS_NAMESPACE must identify a separate schema');
+  namespaces.storageKeys = keys;
   return {prefix,owner:prefix+'_owner',managementAuthorityOwner:prefix+'_management_authority',namespaces,
     roles:Object.fromEntries(names.map(name=>[name,prefix+'_'+name])),mount:prefix+'_transit'};
 }
@@ -71,7 +71,7 @@ function lifecycle(l) {
     const kind=aliases[key]||key, row=admitted.get(key==='eval_checkpoint'?'checkpoint':kind);
     if(!row&&!Object.hasOwn(extensions,key))throw new TypeError('Product lifecycle catalogue missing '+kind);
     // A lean domain names its logical view in the lifecycle inventory; the catalogue creates <domain>_rows (core tenant-operations/catalogues.js).
-    const lean=l.namespaces.storageKeys&&require('../../lib/tenant-lifecycle/lean-clinical').selected(selected[key],kind);
+    const lean=require('../../lib/tenant-lifecycle/lean-clinical').selected(selected[key],kind);
     tables[key]=lean?[kind]:require('../../lib/tenant-lifecycle/insertion-inventory').tableOrder(kind,selected[key],row?row.tables:extensions[key]);
     const sourceTables=require('../../lib/tenant-operations/catalogues').createdTables(selected[key]);
     if(JSON.stringify((lean?[kind+'_rows']:[...tables[key]]).sort())!==JSON.stringify([...sourceTables].sort()))throw new TypeError('Product lifecycle table inventory mismatch '+kind);
