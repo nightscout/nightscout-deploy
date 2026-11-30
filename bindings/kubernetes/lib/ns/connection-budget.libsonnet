@@ -43,7 +43,7 @@
 //                 role-readiness.js:37)
 {
   defaults:: {
-    pools: { api: 4, realtime: 4, evaluator: 4, operation: 8, read: 2 },
+    pools: { api: 4, realtime: 4, evaluator: 8, operation: 8, read: 2 },
     // Fixed per-process pools (source literals at core 80972e7ae).
     fixed: { api: 10, realtime: 5, evaluator: 6, 'tenant-admin': 40, admin: 15 },
     transientPerPod: 3,
