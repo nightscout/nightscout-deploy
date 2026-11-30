@@ -64,6 +64,15 @@ for (const name of Object.keys(tiers)) {
   });
 }
 
+test('every tier sets checkpoint_timeout to 30min (round-5 delta, maintainer 2026-11-30)', () => {
+  for (const [name, t] of Object.entries(tiers)) {
+    assert.equal(t.settings.checkpoint_timeout, '30min', name);
+    const r = render({ postgresSizing: name, storage: { mode: 'dynamic' }, profile: 'standard' });
+    assert.equal(r.status, 0, r.error);
+    assert.ok(pgContainer(r.value).args.includes('checkpoint_timeout=30min'), name);
+  }
+});
+
 test('a tier never sets a binding-owned server setting, and an unknown tier is refused', () => {
   for (const t of Object.values(tiers)) for (const k of ['max_connections', 'reserved_connections', 'shared_preload_libraries', 'track_io_timing']) assert.ok(!(k in t.settings), k);
   const r = render({ postgresSizing: '20k' });
