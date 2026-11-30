@@ -51,6 +51,8 @@
     slices: { realtime: 1, evaluator: 1 },
     // Above the serve.internal drain deadline (NS_SERVE_INTERNAL_SHUTDOWN_TIMEOUT_MS, default
     // 5000 ms, at most 60000 ms; decision internal-listener-graceful-shutdown).
+    // For api it must also hold the preStop sleep plus core's 10 s shutdown bound
+    // (components.libsonnet asserts it).
     terminationGraceSeconds: 30,
     vaultAgent: {
       serviceAccount: 'ns-cohort',

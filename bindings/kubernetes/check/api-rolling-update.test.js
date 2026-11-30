@@ -1,7 +1,8 @@
 'use strict';
-// Offline render check for decision api-rolling-update (maintainer, 2026-11-28): the api Deployment
-// uses the default RollingUpdate strategy (no custom parameters, no preStop), apiReplicas (two or
-// more) replicas and a PodDisruptionBudget; tenant-admin stays one Recreate replica. Red controls
+// Offline render check for C5 api-rolling-update (maintainer, 2026-11-28; amended 2026-11-30, RS): the
+// api Deployment rolls with maxUnavailable 0 and the default surge, its api container has a preStop
+// sleep that the grace period holds with core's 10 s shutdown bound, apiReplicas (two or more)
+// replicas and a PodDisruptionBudget; tenant-admin stays one Recreate replica. Red controls
 // break each property on the rendered manifests and expect the invariant to fail.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..'), inputs = JSON.parse(fs.readFileSync(path.join(root, 'environments/synthetic/inputs.json')));
@@ -26,12 +27,18 @@ const failing = (value, inventory) => checks(manifests(value), inventory, compos
 // The K base shape: evaluator and realtime K 8 (plannable point), 3,000 tenants, apiReplicas 6.
 const K_BASE = { tenantCount: 3000, apiReplicas: 6, inputTransport: 'writer-driven', slices: { evaluator: 8, realtime: 8 } };
 
-test('api rolls with the default strategy, apiReplicas replicas and a PDB; tenant-admin stays Recreate', () => {
+test('api rolls with maxUnavailable 0, a preStop sleep inside the grace, apiReplicas replicas and a PDB; tenant-admin stays Recreate', () => {
   for (const overrides of [{}, K_BASE]) {
     const r = render(overrides);
     assert.equal(r.status, 0, r.error);
     const api = r.value.components.api.deployment, admin = r.value.components['tenant-admin'].deployment;
-    assert.deepEqual(api.spec.strategy, { type: 'RollingUpdate' });
+    assert.deepEqual(api.spec.strategy, { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0 } });
+    const container = api.spec.template.spec.containers.find(c => c.name === 'api');
+    assert.deepEqual(container.lifecycle, { preStop: { sleep: { seconds: 5 } } });
+    assert.ok(api.spec.template.spec.terminationGracePeriodSeconds > 5 + 10);
+    for (const role of ['evaluator', 'realtime']) {
+      for (const c of r.value.components[role].statefulset.spec.template.spec.containers) assert.equal(c.lifecycle, undefined, role);
+    }
     assert.equal(api.spec.replicas, overrides.apiReplicas || 2);
     const pdb = r.value.components.api.disruptionBudget;
     assert.equal(pdb.kind, 'PodDisruptionBudget'); assert.equal(pdb.apiVersion, 'policy/v1');
@@ -41,7 +48,7 @@ test('api rolls with the default strategy, apiReplicas replicas and a PDB; tenan
   }
 });
 
-test('red controls: Recreate api, one api replica, a missing PDB, custom rolling parameters, a rolling tenant-admin', () => {
+test('red controls: Recreate api, one api replica, a missing PDB, other rolling parameters, no preStop, a grace below sleep + drain, a rolling tenant-admin', () => {
   const r = render({});
   assert.equal(r.status, 0, r.error);
   const broken = mutate => { const value = structuredClone(r.value); mutate(value); return failing(value, r.inventory); };
@@ -49,8 +56,14 @@ test('red controls: Recreate api, one api replica, a missing PDB, custom rolling
   assert.deepEqual(broken(v => { v.components.api.deployment.spec.replicas = 1; }), ['api-rolling-update']);
   assert.deepEqual(broken(v => { delete v.components.api.disruptionBudget; }), ['api-rolling-update']);
   assert.deepEqual(broken(v => { v.components.api.deployment.spec.strategy.rollingUpdate = { maxSurge: 1, maxUnavailable: 0 }; }), ['api-rolling-update']);
+  assert.deepEqual(broken(v => { delete v.components.api.deployment.spec.strategy.rollingUpdate; }), ['api-rolling-update']);
+  assert.deepEqual(broken(v => { for (const c of v.components.api.deployment.spec.template.spec.containers) delete c.lifecycle; }), ['api-rolling-update']);
+  assert.deepEqual(broken(v => { v.components.api.deployment.spec.template.spec.terminationGracePeriodSeconds = 15; }), ['api-rolling-update']);
   assert.deepEqual(broken(v => { v.components['tenant-admin'].deployment.spec.strategy = { type: 'RollingUpdate' }; }), ['no-overlap-update']);
   const one = render({ apiReplicas: 1 });
   assert.notEqual(one.status, 0);
   assert.match(one.error, /apiReplicas must be an integer 2\.\.16/);
+  const short = render({ terminationGraceSeconds: 15 });
+  assert.notEqual(short.status, 0);
+  assert.match(short.error, /terminationGraceSeconds must exceed the api preStop sleep plus the core shutdown bound/);
 });
