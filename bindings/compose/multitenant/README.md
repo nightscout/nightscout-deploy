@@ -474,3 +474,9 @@ own private listener and readiness identity. A diagnostic Compose override may s
 memory limits for selected workers. Evaluator and operation pools are
 bounded at four and eight connections per process respectively.
 
+## Restored fixtures and the seal logins
+
+A fixture seeded before the device-status seal logins existed has no `credentials/seal/` directory. `./demo.sh bootstrap` and
+`./demo.sh up` run `node seal.js add-seed <credentials>` beside `credentials.js add-owner-settings`: it adds the two seal
+passwords once (a complete seed is left unchanged, a partial one is refused), and the existing-deployment bootstrap then creates
+`<prefix>_seal_owner` and `<prefix>_seal_operator` and `render.js` writes their document. No other role or credential changes.
