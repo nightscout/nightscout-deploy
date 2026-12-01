@@ -160,6 +160,16 @@ export and nothing waits for an acknowledgement. The tenant-admin Secret also ca
 dedicated owner settings login. Existing installations follow the
 [owner display settings upgrade](../compose/multitenant/PLATFORM-UPGRADE.md#enable-owner-display-editing-on-an-existing-deployment).
 
+The device-status seal job (`lib/ns/seal.libsonnet`) is always rendered: CronJob `devicestatus-seal`, hourly at minute 17,
+`concurrencyPolicy: Forbid`, `startingDeadlineSeconds` and `activeDeadlineSeconds` 1,800 (the period is 3,600), running
+`node scripts/seal-devicestatus.js nsdemo_devicestatus nsdemo_control`. Its two dedicated logins are seeded with the
+other credentials: `ns-credentials-seal` (passwords; only the provision Job's bootstrap container mounts it, as an optional
+volume so a fixture restored from before the seal logins still starts) and `ns-config-seal` (connection strings; only the
+CronJob references it, as `NS_DEVICESTATUS_SEAL_URI` and `NS_DEVICESTATUS_SEAL_OWNER_URI`). A restored fixture needs both Secrets
+created and `bootstrap` run once before its first seal run. Maintenance health: a missing partition for tomorrow, or a failed
+tenant, exits 1 with `nextDayPartition` false in the job's one JSON log line, which shows as a failed Job (`kubectl get jobs`);
+it never changes a serving role's readiness, and there is no metrics endpoint.
+
 For tenant-admin, Recreate and one replica express rollout intent. They do not prove old-backend termination for a
 manual Pod delete, partition or restore. Qualification must observe the actual old process/backend
 termination or fencing.

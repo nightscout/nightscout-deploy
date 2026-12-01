@@ -25,6 +25,7 @@
   render(raw, c)::
     local lab = import 'lab-metrics.libsonnet';
     local vc = import 'vcpool.libsonnet';
+    local seal = import 'seal.libsonnet';
     assert vc.check(c);
     local plan = (import 'connection-budget.libsonnet').plan(c);
     local roles = std.objectFields($.ports);
@@ -145,7 +146,9 @@
       [if lab.enabled(c) then 'labMetrics']: lab.render(c, c.namespace, label),
       // vcpool (vcpool.libsonnet): off renders nothing and leaves provision and the policies unchanged.
       [if vc.enabled(c) then 'vcpool']: vc.render(c, raw, meta, label, service, policy, lab.roleEnv(c)),
-      [if vc.enabled(c) then 'provision']: raw.provision + { job: vc.provision(raw.provision.job, c) },
+      // The device-status seal job (seal.libsonnet) is always rendered; its credentials are mounted by the provision Job.
+      provision: raw.provision + { job: seal.provision(vc.provision(raw.provision.job, c)) },
+      devicestatusSeal: seal.render(c, raw, meta, label),
       // One API agent retains its existing policy/sink. Other roles use their
       // own role-specific credential Secrets.
       roleAuth: { serviceAccount: raw.roleTemplate.serviceAccount, agentConfig: raw.roleTemplate.agentConfig },
@@ -212,7 +215,7 @@
       } + lab.policies(c, policy) + {
         apiPublic: policy('api-public', 'api', ['edge', 'operator'] + vc.callers(c), [1337]),
         realtimePublic: policy('realtime-public', 'realtime', ['edge', 'operator'] + (if routed then ['socket-edge'] else []), [1339]),
-        postgresFromApp: policy('postgres-from-app', 'postgres', roles + ['admin', 'ui', 'provision'] + (if routed then ['socket-edge'] else []) + vc.callers(c), [5432]),
+        postgresFromApp: policy('postgres-from-app', 'postgres', roles + ['admin', 'ui', 'provision', seal.component] + (if routed then ['socket-edge'] else []) + vc.callers(c), [5432]),
         vaultFromApp: policy('vault-from-app', 'vault', ['api', 'tenant-admin', 'admin', 'provision', 'vault'] + vc.callers(c), [8200]),
       } + (if routed then {
         socketEdgeFromEdge: policy('socket-edge-from-edge', 'socket-edge', ['edge'], [$.socketEdgePort]),
