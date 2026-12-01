@@ -43,6 +43,8 @@ for (const finishFails of [false, true]) {
       '../../lib/management-sessions/authority': {grants: () => ({authorityOwner: [], issuer: []})},
       './output-grants': {outputGrants: () => async () => {}},
       '../../lib/trusted-worker/policy-check': {assertTrustedPolicies: async () => {}},
+      // Once-per-deployment verification (core C6(1)); its own suites cover it.
+      '../../lib/migrations/deployment-verification': {verify: async () => {}},
       '../../lib/server/serve/deployment-settings': {evaluator: () => ({consumer: 'evaluator-fixture'})},
       './credentials': {read: () => ({postgres: {}, vault: {}})},
       './registry-bootstrap': {finish},
