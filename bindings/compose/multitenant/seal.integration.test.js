@@ -106,7 +106,10 @@ test('seal logins on a real PostgreSQL', { skip: !adminUrl && 'NS_SEAL_TEST_PG_A
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-seal-it-')), creds = path.join(work, 'credentials'), output = path.join(work, 'roles');
   const url = new URL(adminUrl); const base = url.toString();
   const server = new Client({ connectionString: base }); await server.connect();
-  assert.equal((await server.query("SELECT count(*)::int AS n FROM pg_roles WHERE rolname LIKE 'nsdemo\\_%'")).rows[0].n, 0, 'a disposable server with no nsdemo_ roles');
+  if ((await server.query("SELECT count(*)::int AS n FROM pg_roles WHERE rolname LIKE 'nsdemo\\_%'")).rows[0].n !== 0) {
+    await server.end();
+    assert.fail('a disposable server with no nsdemo_ roles is required');
+  }
   await server.query('CREATE DATABASE ' + q(database));
   url.pathname = '/' + database;
   const pg = new URL(url.toString()), admin = new Client({ connectionString: pg.toString() });
