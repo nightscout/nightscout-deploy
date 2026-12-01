@@ -14,6 +14,9 @@ function main (env = process.env) {
   if (env.NS_VCPOOL === '1') require(path.join(binding, 'vcpool')).seed(credentials);
   // The device-status seal job's two logins (always): ns-credentials-seal for provisioning, ns-config-seal for the CronJob.
   require(path.join(binding, 'seal')).seed(credentials);
+  // The legacy move controller's login (always, as Compose prepare.js): ns-credentials-migration for provisioning; render
+  // then writes the admin document ns_migration_pg into ns-config-admin.
+  require(path.join(binding, 'migration')).seed(credentials);
   const render = require(path.join(app, 'deploy/multitenant/render'));
   return render.render(render.input({ ...env, NS_CREDENTIALS_DIR: credentials, NS_RENDER_OUTPUT: output, NS_API_VAULT_TOKEN_FILE: '/run/ns-vault/token' }));
 }

@@ -16,6 +16,10 @@
 # ns-credentials-seal (the two passwords; mounted only by the provision Job) and ns-config-seal (the two connection
 # strings; referenced only by the devicestatus-seal CronJob).
 #
+# Every seed also creates the legacy move controller's login (Compose prepare.js, migration.js): ns-credentials-migration
+# (its password; mounted only by the provision Job, whose bootstrap creates the login and its grants); its connection
+# string is the admin document ns_migration_pg in ns-config-admin, which turns the controller on.
+#
 # `scripts/secrets.sh seal-seed <namespace> <app image>` adds only those two Secrets to a namespace whose other Secrets
 # already exist (a fixture restored from before the seal logins, after the fixture's Secrets are imported and before
 # the stores or the provision Job are installed). Idempotent: when both exist it changes nothing; when exactly one exists
@@ -116,6 +120,7 @@ for role in api realtime evaluator tenant-admin ui admin primer; do
 done
 mapfile -t args < <(from_dir "$work/seed/credentials/seal"); secret ns-credentials-seal "${args[@]}"
 mapfile -t args < <(from_dir "$docs/seal"); secret ns-config-seal "${args[@]}"
+mapfile -t args < <(from_dir "$work/seed/credentials/migration"); secret ns-credentials-migration "${args[@]}"
 if [ -n "${NS_VCPOOL:-}" ]; then
   mapfile -t args < <(from_dir "$work/seed/credentials/vcpool"); secret ns-credentials-vcpool "${args[@]}"
   mapfile -t args < <(from_dir "$docs/vcpool"); secret ns-config-vcpool "${args[@]}"
