@@ -176,7 +176,7 @@
         local upstreams = [realtimePod(i, 1339) for i in std.range(0, k - 1)],
         // Replicas: socketEdge.replicas, or realtime K when null (one edge process per realtime
         // slice). socket-edge keeps no per-connection state that pins a client: the route is
-        // sha256-modulo-v1 of the tenant over the static map, identical in every replica; the
+        // sha256-range-v1 of the tenant over the static map, identical in every replica; the
         // engine.io session lives in the owning realtime Pod; a polling request or an upgrade may
         // reach any replica through the Service. The strategy stays ui's Recreate (the binding's
         // invariant for every Deployment, check/invariants.js).
@@ -191,7 +191,7 @@
               command: ['node', '-r', './deploy/multitenant/load-env.js', 'deploy/multitenant/socket-edge.js'],
               env+: [
                 { name: 'NS_REALTIME_STATIC_COUNT', value: std.toString(k) },
-                { name: 'NS_REALTIME_STATIC_ROUTE_MAP', value: std.manifestJsonMinified({ version: 1, rule: 'sha256-modulo-v1', count: k, upstreams: upstreams }) },
+                { name: 'NS_REALTIME_STATIC_ROUTE_MAP', value: std.manifestJsonMinified({ version: 1, rule: 'sha256-range-v1', count: k, upstreams: upstreams }) },
               ],
               ports: [{ name: 'http-socket', containerPort: $.socketEdgePort }],
               readinessProbe: { httpGet: { path: '/healthz', port: 'http-socket' }, periodSeconds: 2, timeoutSeconds: 2, failureThreshold: 30 },

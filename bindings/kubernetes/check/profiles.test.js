@@ -173,8 +173,9 @@ test('PostgreSQL sizing requires an integer and leaves room for ordinary connect
   }
 });
 
-// core lib/pool-membership/slice.js bucket(): sha256(id) first 8 bytes big-endian, modulo K.
-const bucket = (id, k) => Number(crypto.createHash('sha256').update(id, 'utf8').digest().readBigUInt64BE(0) % BigInt(k));
+// core lib/pool-membership/slice.js bucket() (rule sha256-range-v1): the first 8 bytes of sha256(id),
+// big-endian, as p; the owner is floor(p * K / 2^64).
+const bucket = (id, k) => Number((crypto.createHash('sha256').update(id, 'utf8').digest().readBigUInt64BE(0) * BigInt(k)) >> 64n);
 // Deterministic synthetic roster of UUID-shaped ids (no user data).
 const roster = (n, label) => Array.from({ length: n }, (_, i) => {
   const h = crypto.createHash('sha256').update(label + ':' + i).digest('hex');

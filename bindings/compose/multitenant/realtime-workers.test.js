@@ -7,7 +7,7 @@ test('static realtime shape uses exactly K ordinals and refuses retired independ
   for(const raw of ['0','9','2x','',2])assert.throws(()=>workers.selection({NS_REALTIME_WORKERS:raw}));
   assert.throws(()=>workers.selection({NS_REALTIME_WORKERS:'2',NS_REALTIME_SHARDS:'16'}),/retired/);
   const shape=workers.initial(workers.selection({NS_REALTIME_WORKERS:'3'}));
-  assert.equal(shape.rule,'sha256-modulo-v1');
+  assert.equal(shape.rule,'sha256-range-v1');
   assert.deepEqual(shape.realtime.map(row=>[row.service,row.ordinal]),[['realtime',0],['realtime-2',1],['realtime-3',2]]);
 });
 test('every realtime ordinal, idle ones included, gets its index and count as environment settings and a private address',()=>{
