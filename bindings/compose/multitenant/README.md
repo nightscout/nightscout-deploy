@@ -238,6 +238,29 @@ restart the whole shared cohort as a substitute for resolving uncertain state.
 Artifacts remain in the private state directory. They include synthetic
 clinical records and metadata; do not commit generated state or credentials.
 
+## Legacy move of a cohort
+
+`move.js` moves one cohort of legacy sites as one operator command (core contracts C6(3)). It runs in
+the bootstrap service's environment, which holds the DDL operator's connection, with
+`NS_MOVE_ADMIN_URL` set to the admin listener:
+
+```sh
+NS_MOVE_ADMIN_URL=http://admin:<port> node deploy/multitenant/move.js /path/cohort.json [--no-load]
+```
+
+`cohort.json` is `{ "cohort": "<label>", "tenants": [{ "tenant", "hostname", "legacyUpstream",
+"source"?, "activity"? }] }`. The command does three things, in this order:
+
+1. It enrolls every tenant through the controller. Enroll provisions the tenant, so it comes first.
+2. It makes one `commission-restore` call for the whole cohort (`NS_COMMISSION_ROLE=migration`),
+   which gives the migration login restore authority for those tenants. No per-tenant step is needed.
+3. It loads the cohort.
+
+Any refusal stops the command before the next step. That includes a refused enroll, an existing
+revocation (`RESTORE_COMMISSION_REVOKED`, never reactivated) and a tenant that is not active.
+Nothing is loaded without the cohort's authority. Every step is safe to repeat. No serving identity
+takes part in granting the authority.
+
 ## Web UI and human login
 
 The UI service renders the shipped templates and serves the production browser
