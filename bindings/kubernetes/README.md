@@ -172,6 +172,14 @@ installed (it adds those two and changes no other Secret; both present is a no-o
 tenant, exits 1 with `nextDayPartition` false in the job's one JSON log line, which shows as a failed Job (`kubectl get jobs`);
 it never changes a serving role's readiness, and there is no metrics endpoint.
 
+The legacy move controller (core `lib/legacy-move`) is on in admin as on Compose: every seed makes its login's password,
+`ns-credentials-migration` (only the provision Job's bootstrap container mounts it, optional; bootstrap creates the login
+and its grants with Compose's `migration.js`), and the admin document `ns_migration_pg` in `ns-config-admin`. Admin carries
+`NS_MIGRATION_MULTITENANT_URL=http://api:1337` and core's comparator. The loader and the legacy adapter are the
+operator's commands and are not rendered, as on Compose, so `load` answers `MIGRATION_TOOL_UNCONFIGURED` until an
+operator supplies them. `move.js` reaches admin from a pod labelled `app.kubernetes.io/component=operator`
+(`admin-from-operator`).
+
 For tenant-admin, Recreate and one replica express rollout intent. They do not prove old-backend termination for a
 manual Pod delete, partition or restore. Qualification must observe the actual old process/backend
 termination or fencing.

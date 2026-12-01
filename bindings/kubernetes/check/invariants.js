@@ -363,7 +363,7 @@ function checks (all, inventory, composeDir, envMain) {
     if((spec.initContainers||[]).map(c=>c.name).join(',')!=='wait-stores,bootstrap'||spec.containers.map(c=>c.name).join(',')!=='vault-kubernetes-auth')
       fail('provision must run the registry bootstrap followed by Kubernetes auth');
     if((spec.volumes||[]).some(v=>v.name==='ownership-grants'))fail('C2 already owns admin grants; historical overlay is refused');
-    const credentialMounts=['postgres-password','credentials-postgres','credentials-vault','credentials-seal'];
+    const credentialMounts=['postgres-password','credentials-postgres','credentials-vault','credentials-seal','credentials-migration'];
     if (containersOf(spec).filter(c => c.volumeMounts.some(v => credentialMounts.includes(v.name))).map(c => c.name).join() !== 'bootstrap')
       fail('only the SQL bootstrap container may mount the setup credentials');
     for (const w of workloads) {

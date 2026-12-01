@@ -592,6 +592,11 @@
                   { name: 'NS_SIGNING_SECRET_FILE', value: '/run/ns-signing/signing-secret' },
                   { name: 'ADMIN_HOSTNAME', valueFrom: { fieldRef: { fieldPath: 'status.podIP' } } },
                   { name: 'ADMIN_PORT', value: '1342' }, { name: 'ADMIN_INSECURE_BIND_ACKNOWLEDGED', value: 'true' },
+                  // The legacy move controller (core lib/legacy-move), as Compose's admin: on when the seeded
+                  // migration login's document (ns_migration_pg) is in ns-config-admin. The loader and the legacy
+                  // adapter are the operator's commands; unset, core answers MIGRATION_TOOL_UNCONFIGURED.
+                  { name: 'NS_MIGRATION_MULTITENANT_URL', value: 'http://api:1337' },
+                  { name: 'NS_MIGRATION_COMPARATOR', value: 'node bin/nightscout.js compare' },
                 ],
                 readinessProbe: { httpGet: { path: '/v1/openapi.json', port: 'int-admin' }, periodSeconds: 2, timeoutSeconds: 3, failureThreshold: 30 },
                 securityContext: hardened,
@@ -754,6 +759,8 @@
                   { name: 'postgres-password', mountPath: '/run/secrets', readOnly: true },
                   { name: 'credentials-postgres', mountPath: '/run/ns-credentials/postgres', readOnly: true },
                   { name: 'credentials-vault', mountPath: '/run/ns-credentials/vault', readOnly: true },
+                  // The legacy move controller's login (Compose migration.js ensure): bootstrap creates it when seeded.
+                  { name: 'credentials-migration', mountPath: '/run/ns-credentials/migration', readOnly: true },
                 ] else []),
               },
               initContainers: [
@@ -806,6 +813,9 @@
                 // Seeded before apply; only this Job mounts them.
                 { name: 'credentials-postgres', secret: { secretName: 'ns-credentials-postgres', defaultMode: 288 } },
                 { name: 'credentials-vault', secret: { secretName: 'ns-credentials-vault', defaultMode: 288 } },
+                // optional: a fixture restored from before the migration login has no such Secret; bootstrap then
+                // creates no migration login and admin renders without the move controller (Compose: not seeded).
+                { name: 'credentials-migration', secret: { secretName: 'ns-credentials-migration', defaultMode: 288, optional: true } },
                 ca,
                 { name: 'scripts', configMap: { name: 'provision-scripts' } },
                 tmp,
@@ -987,7 +997,7 @@
           realtime: ['ns_realtime_pg','ns_display_pg','ns_lifetime_pg'],
           evaluator: ['ns_evaluator_pg','ns_outbox_pg','ns_suppression_pg','ns_activity_pg','ns_display_pg','ns_lifetime_pg'],
           'tenant-admin': ['ns_owner_writer_pg','ns_owner_reader_pg','ns_owner_credentials_pg','ns_owner_settings_pg','ns_lifetime_pg','vault-token'],
-          admin: ['ns_provisioner_pg','ns_ownership_pg','ns_connector_sources_pg','ns_management_sessions_pg','vault-token'],
+          admin: ['ns_provisioner_pg','ns_ownership_pg','ns_connector_sources_pg','ns_management_sessions_pg','ns_migration_pg','vault-token'],
           ui: ['env.json','config.json'], primer: ['config.json'],
           'devicestatus-seal': ['ns_devicestatus_seal_uri','ns_devicestatus_seal_owner_uri'],
         } + (if (import 'vcpool.libsonnet').enabled(c) then { vcpool: ['ns_vcpool_secrets_pg','ns_vcpool_activity_pg','ns_vcpool_definitions_pg','vcpool-token'] } else {}),
@@ -1003,7 +1013,7 @@
         [if c.postgresNode != null then 'postgresNode']: c.postgresNode,
         seed: { script: 'scripts/secrets.sh seed', environment: { [if c.slices.evaluator > 1 then 'NS_EVALUATOR_WORKERS']: std.toString(c.slices.evaluator), NS_INPUT_TRANSPORT: c.inputTransport,
                                                                  [if (import 'vcpool.libsonnet').enabled(c) then 'NS_VCPOOL']: '1' },
-          credentials: ['ns-credentials-postgres', 'ns-credentials-vault', 'ns-credentials-seal'] + (if (import 'vcpool.libsonnet').enabled(c) then ['ns-credentials-vcpool'] else []), mountedBy: ['provision'],
+          credentials: ['ns-credentials-postgres', 'ns-credentials-vault', 'ns-credentials-seal', 'ns-credentials-migration'] + (if (import 'vcpool.libsonnet').enabled(c) then ['ns-credentials-vcpool'] else []), mountedBy: ['provision'],
           // One object; a fixture restore re-creates it with the seed run's other Secrets.
           signing: { secret: 'ns-signing-secret', mountedBy: ['api', 'admin', 'tenant-admin'] } },
         results: { primer: { claim: if c.storage.mode == 'existing-claim' then std.get(c.storage.claims, 'primerResults', null) else if c.storage.mode == 'dynamic' then 'primer-results' else null, file: 'tenants.json' } },
