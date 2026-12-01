@@ -10,7 +10,10 @@ function outputGrants({layout,consumer:producer,workColumns,realtimeConsumers=['
  const consumer=producer+'-completed';
  if(!/^evaluator-[A-Za-z0-9_-]{1,100}-completed$/.test(consumer))throw new TypeError('Explicit completed evaluator consumer required');
  return async function installOutput(admin) {
-  await admin.query('CREATE POLICY pgstream_evaluator_metadata ON '+table+' TO '+evaluator+" USING (consumer IN ('"+producer+"','"+consumer+"')) WITH CHECK (consumer IN ('"+producer+"','"+consumer+"'))");
+  // Trusted evaluator (core contract C6(3), round 6): one role-scoped policy USING (true) for SELECT and the
+  // granted UPDATE columns, so its slice scans use the slice-key expression index; every other role keeps the
+  // tenant policy. Core's privilege test (lib/trusted-worker/policy-check.js) refuses a widened true policy.
+  await admin.query('CREATE POLICY pgstream_evaluator_metadata ON '+table+' TO '+evaluator+' USING (true) WITH CHECK (true)');
   await admin.query('GRANT UPDATE('+columns.join(',')+') ON '+table+' TO '+evaluator);
   if(hasRealtime){
    const realtime=q(layout.roles.realtime),realtimeTable=q(layout.namespaces.rt_checkpoint)+'.tenant_consumer_checkpoint';

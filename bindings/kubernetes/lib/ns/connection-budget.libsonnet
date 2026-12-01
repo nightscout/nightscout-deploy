@@ -15,7 +15,7 @@
 //                     old-space limit (about 4 GB on the 64-bit Node 24 image) ends the process
 //                     ("JavaScript heap out of memory", exit 139) below the planned request.
 //   residentMax     = min(tenantCount, ceil(mean + z × sqrt(mean × (1 − 1/K)))), mean = tenantCount / K,
-//                     z = residentHeadroomZ (default 4.5). Ownership is sha256-modulo-v1 over tenant ids
+//                     z = residentHeadroomZ (default 4.5). Ownership is sha256-range-v1 over tenant ids
 //                     unknown at render time, so the busiest slice is Binomial(tenantCount, 1/K) above the
 //                     mean (smoke: 53 of 50 at K=2, 30 of 25 at K=4). Chance any slice exceeds z=4.5:
 //                     <= 8e-5 for K <= 8, tenantCount >= 100 (exact binomial tail); at 10,000 tenants

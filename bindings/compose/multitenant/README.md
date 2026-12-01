@@ -444,7 +444,8 @@ NS_EVALUATOR_WORKERS=2 ./demo.sh prepare
 ./demo.sh up
 ```
 
-Each process owns a tenant slice selected by core's SHA-256 modulo rule. An idle
+Each process owns a tenant slice selected by core's slice rule (`sha256-range-v1`: a range of the
+SHA-256 prefix of the tenant id). An idle
 slice can receive a newly provisioned tenant. Set `NS_DEMO_TENANTS` when running the lab
 client to select the synthetic population. Each evaluator has its
 own private listener and readiness identity. A diagnostic Compose override may set CPU or

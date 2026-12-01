@@ -164,6 +164,11 @@ async function bootstrap(options) {
     await admin.query('GRANT USAGE ON SCHEMA '+namespace+' TO '+writer);
     await admin.query('GRANT SELECT(tenant_id,consumer,work_version,work_observed,work_pending_at), '+
       'UPDATE(work_observed,work_observed_at,work_pending_at) ON '+namespace+'.tenant_consumer_checkpoint TO '+writer);
+    // Core contract C6(3), round 6: a constant-true policy names only the trusted logins (evaluator, realtime,
+    // outbox), and none of them holds a clinical write. Refuses the bootstrap otherwise.
+    await require('../../lib/trusted-worker/policy-check').assertTrustedPolicies(admin,{
+      trusted:[l.roles.evaluator,l.roles.realtime,l.roles.outbox].filter(Boolean),
+      clinicalSchemas:['entries','treatments','devicestatus','profile','food','activity'].map(kind=>l.namespaces[kind]).filter(Boolean)});
     // Registry completion runs before the admin client closes.
     const result=await require('./registry-bootstrap').finish({request,rootToken:initialization.root_token,layout:l,tokens:seeded.vault,admin});
     const vcpool=await require('./vcpool').ensure({admin,l,credentials:options.credentials,request,rootToken:initialization.root_token});
