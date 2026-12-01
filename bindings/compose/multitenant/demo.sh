@@ -85,7 +85,18 @@ case "${1:-}" in
     node publish-primer.js "$(dirname "$replica_file")"
     if [[ "$1" = demo ]]; then
       # Restore authority is per deployment and operator role (core C6(5)); there is no granting step.
-      exec "${compose[@]}" --profile ops run --rm --no-deps demo
+      # A restore refused LIFECYCLE_RESTORE_LOCK_BUSY did not claim anything and left the tenant active
+      # (another maintenance operation held the lock), so it is retried with backoff, never otherwise.
+      attempt=1; delay=2
+      while true; do
+        rc=0; out=$("${compose[@]}" --profile ops run --rm --no-deps demo 2>&1) || rc=$?
+        printf '%s\n' "$out"
+        if [ "$rc" -ne 0 ] && [[ "$out" == *LIFECYCLE_RESTORE_LOCK_BUSY* ]] && [ "$attempt" -lt 6 ]; then
+          echo "{\"demo\":\"retry\",\"reason\":\"LIFECYCLE_RESTORE_LOCK_BUSY\",\"attempt\":$attempt,\"waitSeconds\":$delay}" >&2
+          sleep "$delay"; attempt=$((attempt + 1)); delay=$((delay * 2)); continue
+        fi
+        exit "$rc"
+      done
     fi
     ;;
   status)

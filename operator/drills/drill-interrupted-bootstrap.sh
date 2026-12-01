@@ -42,12 +42,15 @@ interrupted)
   step completion-recorded "\"$( [ -e "$state/bootstrap/complete.json" ] && echo yes || echo no)\"" '"yes"'
   ;;
 source-change)
-  before=$(sha256sum < "$state/bootstrap/complete.json")
+  # A changed revision is recorded in the completion record (bootstrap.js: sourceCommit, deployCommit) and the
+  # commit the deployment was first seeded from is kept (seededFrom); the record is no longer byte-identical.
+  seed_of() { node -p 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));r.seededFrom||r.sourceCommit' "$state/bootstrap/complete.json"; }
+  before=$(seed_of)
   other=$(printf 'a%.0s' $(seq 40))
   # A changed revision is brought forward with migrate up, never refused.
   step changed-source-migrates "\"$("$stack" compose --profile ops run --rm -e NS_SOURCE_COMMIT="$other" bootstrap 2>/dev/null | sed -n 's/.*"state":"\([a-z-]*\)".*/\1/p' | tail -1)\"" '"existing-demo-unsealed"'
   step changed-deployment-revision-migrates "\"$("$stack" compose --profile ops run --rm -e NS_DEPLOY_COMMIT="$other" bootstrap 2>/dev/null | sed -n 's/.*"state":"\([a-z-]*\)".*/\1/p' | tail -1)\"" '"existing-demo-unsealed"'
-  step completion-record-untouched "\"$(sha256sum < "$state/bootstrap/complete.json" | cut -c1-64)\"" "\"${before%% *}\""
+  step completion-record-keeps-seed "\"$(seed_of)\"" "\"$before\""
   step control-same-source-accepted "\"$("$stack" bootstrap 2>/dev/null | sed -n 's/.*"state":"\([a-z-]*\)".*/\1/p' | tail -1)\"" '"existing-demo-unsealed"'
   step roles-still-healthy "$("$stack" ps | grep -c 'running.healthy' || true)" 8
   ;;

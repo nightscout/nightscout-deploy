@@ -71,6 +71,9 @@ case "$command" in
     ;;
   ops)
     # One-shot private operator container (restore.js export|restore, or a mounted drill driver).
+    # Every bootstrap run (also the one Compose starts as the dependency of a restarted role) re-renders
+    # ops/env.json without the demo tokens the primer published, so they are published again first.
+    [ -f "$state/primer/tenants.json" ] && (cd "$folder" && node publish-primer.js "$state" > /dev/null)
     exec "${compose[@]}" --profile ops run --rm --no-deps -T "$@"
     ;;
   ps) exec "${compose[@]}" ps -a --format '{{.Service}}\t{{.State}}\t{{.Health}}' ;;
