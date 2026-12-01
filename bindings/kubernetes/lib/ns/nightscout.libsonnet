@@ -110,7 +110,7 @@
     // tenant count; empty keeps the image defaults.
     postgresSettings: {},
     // One PostgreSQL primary sized vertically (postgres-sizing.json): null keeps the image defaults and
-    // the planned requests; '1k', '5k' or '10k' selects a tier's settings, requests and claim. Explicit
+    // the planned requests; '1k', '3k', '5k' or '10k' selects a tier's settings, requests and claim. Explicit
     // postgresSettings, resources.postgres.requests and storage.postgres each override the tier's value.
     postgresSizing: null,
     // PostgreSQL alone on its own node: null schedules postgres like every other workload. Otherwise

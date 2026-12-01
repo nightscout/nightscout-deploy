@@ -85,7 +85,7 @@ input. No Secret or literal credential is rendered.
 
 ## PostgreSQL sizing and its own node
 
-One PostgreSQL primary, on its own node, sized vertically. `postgresSizing: '1k' | '5k' | '10k'` selects a
+One PostgreSQL primary, on its own node, sized vertically. `postgresSizing: '1k' | '3k' | '5k' | '10k'` selects a
 tier from `lib/ns/postgres-sizing.json`: server settings (`-c` flags), CPU and memory requests (memory never
 below the planned connection and `/dev/shm` figure) and, in dynamic storage mode, the claim size. Explicit
 `postgresSettings`, `resources.postgres.requests` and `storage.postgres` each win over the tier.
@@ -93,7 +93,7 @@ below the planned connection and `/dev/shm` figure) and, in dynamic storage mode
 the binding and are refused in either place. A restored fixture claim (existing-claim mode) is sized by
 whoever restores it: use at least the tier's `claim` (the database plus `max_wal_size` plus growth). The tier
 figures come from the 10k packets (database 44-50 GB; read-derived for 5k and 1k) and stay provisional until
-the ladder measures them.
+the ladder measures them; the 3k tier is measured at 3k (K5 rerun and L-DEEP, basis in the file's comment).
 
 `postgresNode: { nodeSelector: {...}, taint: { key, value } }` gives the postgres Pod that node selector and a
 `NoSchedule` toleration for `key=value`, added to the run's own `placement.tolerations`. The render refuses
