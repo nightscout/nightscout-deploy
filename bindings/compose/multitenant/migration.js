@@ -17,8 +17,8 @@
 //                                        It does include the recommission readiness grants (core C6(3),
 //                                        FIX-LMGEN option B, 2026-12-01), so the load step's restore window is
 //                                        admitted on the native catalogue; a core without them is refused here.
-// A tenant's restore authority row (tenant_lifecycle_restore_authority, this role's oid) is added
-// when the tenant is commissioned (commission-restore.js); without it core refuses the window.
+// Restore authority is per deployment and operator role (core C6(5)): core admits this role's restore
+// window for every tenant without an inactive tenant_lifecycle_restore_authority row (a revocation).
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const NAME = 'migration';
 const VALUE = /^[a-f0-9]{64}$/;

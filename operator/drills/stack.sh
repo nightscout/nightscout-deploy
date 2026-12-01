@@ -51,7 +51,6 @@ case "$command" in
     "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 90 admin
     "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 300 api realtime evaluator tenant-admin ui nginx
     "${compose[@]}" --profile ops run --rm --no-deps primer node deploy/multitenant/prime.js provision
-    "${compose[@]}" --profile ops run --rm --no-deps bootstrap node deploy/multitenant/commission-restore.js
     "${compose[@]}" --profile ops run --rm --no-deps primer node deploy/multitenant/prime.js prime
     (cd "$folder" && node publish-primer.js "$state")
     ;;

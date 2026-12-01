@@ -72,7 +72,7 @@ test('shipping plan starts serving workers before the independent lab client', (
   assert.ok(lab[0].includes('prime.js provision')); assert.ok(lab[1].includes('prime.js prime')); assert.ok(lab[2].includes('publish-primer.js'));
   assert.ok(!lab.some(step => step.includes('commission-restore.js')));
   const demo = launch.commands(selected, 'demo').map(row => row.args.join(' '));
-  assert.ok(demo[3].includes('commission-restore.js')); assert.ok(demo[4].endsWith('run --rm --no-deps demo'));
+  assert.ok(!demo.some(step => step.includes('commission-restore.js'))); assert.ok(demo[3].endsWith('run --rm --no-deps demo')); assert.equal(demo.length, 4);
 });
 
 test('image build and read-only commands do not create runtime ownership state', () => {

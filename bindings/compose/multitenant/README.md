@@ -70,13 +70,14 @@ the one-shot step alone. Run `./demo.sh prime` to populate the lab.
 The `demo` command also runs this step before the two-tenant demonstration. The lab client provisions synthetic
 tenants through admin, then creates
 synthetic DATA subjects and samples.
-The primer has no PostgreSQL or Vault credential. `commission-restore.js` is a
-separate private DDL-operator step: it provisions current role-OID restore authority
-only for active synthetic seed tenants, refuses existing revocations, and grants
-no serving identity authority to modify that relation. The admin service composes
+The primer has no PostgreSQL or Vault credential. Restore authority is per deployment and
+per operator role (core C6(5)): the restore operator and the migration login are admitted to a
+tenant's restore window unless that tenant has an inactive `tenant_lifecycle_restore_authority`
+row for the role, which is a revocation. No step grants authority per tenant, and no serving
+identity can modify that relation. The admin service composes
 ownership operations and durable connector-source configuration on separate
 database identities. Connector definitions contain secret references, never
-plaintext endpoint credentials. The private operator resolves a requested tenant’s current lock key from PostgreSQL. The registry-backed operator format requires an active grant for that tenant and role for export, restore, and recovery. The two-tenant lab demonstration selects its synthetic clients independently.
+plaintext endpoint credentials. The private operator resolves a requested tenant’s current lock key from PostgreSQL. The registry-backed operator format refuses export, restore and recovery for a tenant whose authority for that role is revoked. The two-tenant lab demonstration selects its synthetic clients independently.
 The API marks each written tenant pending in its write transaction and sends a private hint
 after commit. Evaluators recompute pending tenants on a hint or a periodic sweep, commit durable
 evaluation work and hand completed output to realtime
@@ -240,8 +241,8 @@ clinical records and metadata; do not commit generated state or credentials.
 
 ## Legacy move of a cohort
 
-`move.js` moves one cohort of legacy sites as one operator command (core contracts C6(3)). It runs in
-the bootstrap service's environment, which holds the DDL operator's connection, with
+`move.js` moves one cohort of legacy sites as one operator command (core contracts C6(3) and C6(5)). It
+holds no database credential; it runs wherever the admin listener is reachable, with
 `NS_MOVE_ADMIN_URL` set to the admin listener:
 
 ```sh
@@ -249,17 +250,15 @@ NS_MOVE_ADMIN_URL=http://admin:<port> node deploy/multitenant/move.js /path/coho
 ```
 
 `cohort.json` is `{ "cohort": "<label>", "tenants": [{ "tenant", "hostname", "legacyUpstream",
-"source"?, "activity"? }] }`. The command does three things, in this order:
+"source"?, "activity"? }] }`. The command does two things, in this order:
 
 1. It enrolls every tenant through the controller. Enroll provisions the tenant, so it comes first.
-2. It makes one `commission-restore` call for the whole cohort (`NS_COMMISSION_ROLE=migration`),
-   which gives the migration login restore authority for those tenants. No per-tenant step is needed.
-3. It loads the cohort.
+2. It loads the cohort.
 
-Any refusal stops the command before the next step. That includes a refused enroll, an existing
-revocation (`RESTORE_COMMISSION_REVOKED`, never reactivated) and a tenant that is not active.
-Nothing is loaded without the cohort's authority. Every step is safe to repeat. No serving identity
-takes part in granting the authority.
+There is no granting step: the migration login holds the operator grants, so core admits its load
+window for every tenant that has no revocation. A revoked tenant's load is refused by core and the
+command reports it (`MOVE_LOAD_NOT_OK` naming the tenant). A refused enroll stops the command before
+the load. Every step is safe to repeat.
 
 ## Web UI and human login
 

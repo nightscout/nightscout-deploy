@@ -91,8 +91,9 @@ function tenantFor (config, tenant) {
   return tenant;
 }
 
-// Caller holds a transaction scoped to this tenant. The restore operator's
-// grant is tenant- and role-specific; its revocation also prevents export.
+// Caller holds a transaction scoped to this tenant. Restore authority is core's
+// rule (C6(5), restore-authority.js): per deployment and operator role, and a
+// tenant's inactive row for this role is a revocation, which also prevents export.
 async function registeredLock(config, tenant, query) {
   const quote = require('./config').quote;
   const registry = quote(config.control.registry.namespace);
@@ -100,9 +101,11 @@ async function registeredLock(config, tenant, query) {
   const { rows } = await query(`SELECT w.lock_key::text AS key
     FROM ${registry}.tenant_registry r
     JOIN ${control}.tenant_lifecycle_windows w USING(tenant_id)
-    JOIN ${control}.tenant_lifecycle_restore_authority a USING(tenant_id)
-    WHERE r.tenant_id=$1 AND r.state='active' AND a.active AND a.role_oid=CURRENT_USER::regrole::oid`, [tenant]);
+    WHERE r.tenant_id=$1 AND r.state='active'`, [tenant]);
   if (rows.length !== 1) throw fail('COMPOSE_OPERATOR_TENANT_REFUSED');
+  const authority = await query(`SELECT active FROM ${control}.tenant_lifecycle_restore_authority
+    WHERE tenant_id=$1 AND role_oid=CURRENT_USER::regrole::oid`, [tenant]);
+  if (require('../../lib/tenant-lifecycle/restore-authority').refused(authority.rows, config.nativeSelection !== undefined)) throw fail('COMPOSE_OPERATOR_TENANT_REFUSED');
   return { tenant, key: rows[0].key };
 }
 

@@ -1,18 +1,16 @@
 #!/usr/bin/env node
 'use strict';
 
-// The legacy move of one cohort as one operator command (core contracts C6(3), ruled 2026-12-01):
+// The legacy move of one cohort as one operator command (core contracts C6(3) and C6(5)):
 //   1. enroll every cohort tenant through the controller (POST /v1/migration/tenants/{id}/enroll on the
 //      admin listener; enroll provisions the tenant, so it must come first);
-//   2. give the migration role restore authority for the whole cohort in ONE commission-restore call
-//      (NS_COMMISSION_ROLE=migration, NS_COMMISSION_TENANTS=<cohort>), which keeps its refusals: an
-//      existing revocation (RESTORE_COMMISSION_REVOKED) or a tenant that is not active stops the cohort;
-//   3. load the cohort (POST /v1/migration/cohort/load { tenants }), unless --no-load.
-// Any refusal stops before the next phase; nothing is loaded without the cohort's authority. Every phase
-// is safe to repeat: enroll with the same values answers "already enrolled", and commissioning leaves
-// existing active rows alone. No serving identity takes part in granting the authority.
+//   2. load the cohort (POST /v1/migration/cohort/load { tenants }), unless --no-load.
+// Any refusal stops before the next phase. Every phase is safe to repeat: enroll with the same values
+// answers "already enrolled". There is no granting step: restore authority is per deployment and per
+// operator role (C6(5), ruled 2026-12-01), so core admits the migration role's load window for every
+// tenant that has no revocation (an inactive authority row); a revoked tenant's load is refused by core.
 //
-// Usage (inside the bootstrap service's environment, which holds the DDL operator's connection):
+// Usage (anywhere that reaches the admin listener; the command holds no database credential):
 //   NS_MOVE_ADMIN_URL=http://admin:<port> node deploy/multitenant/move.js <cohort.json> [--no-load]
 // cohort.json: { "cohort": "<label>", "tenants": [{ "tenant": "<uuid>", "hostname": "...",
 //   "legacyUpstream": "https://...", "source"?: "...", "activity"?: "active|paused|suspended" }] }
@@ -33,8 +31,8 @@ function validate (plan) {
   return plan;
 }
 
-// post(path, body) -> { status, body }; commission(tenants) -> result, throws a coded refusal.
-async function move (plan, { post, commission, load = true, log = () => {} }) {
+// post(path, body) -> { status, body }.
+async function move (plan, { post, load = true, log = () => {} }) {
   validate(plan);
   const tenants = plan.tenants.map(row => row.tenant);
   for (const row of plan.tenants) {
@@ -44,13 +42,11 @@ async function move (plan, { post, commission, load = true, log = () => {} }) {
     log({ phase: 'enroll', tenant: row.tenant, status: res.status, ok: res.body?.ok === true });
     if (res.status !== 200 || res.body?.ok !== true) throw fail('MOVE_ENROLL_REFUSED', row.tenant);
   }
-  const commissioned = await commission(tenants);
-  log({ phase: 'commission', tenants: tenants.length });
-  if (!load) return { state: 'enrolled-and-commissioned', tenants: tenants.length, commissioned };
+  if (!load) return { state: 'enrolled', tenants: tenants.length };
   const res = await post('/v1/migration/cohort/load', { tenants });
   log({ phase: 'load', status: res.status, ok: res.body?.ok === true });
   if (res.status !== 200 || res.body?.ok !== true) throw fail('MOVE_LOAD_NOT_OK', (res.body?.checked || []).filter(row => !row.ok).map(row => row.name).join(','));
-  return { state: 'loaded', tenants: tenants.length, commissioned };
+  return { state: 'loaded', tenants: tenants.length };
 }
 
 function httpPost (adminUrl, timeoutMs = 3600000) {
@@ -64,18 +60,14 @@ function httpPost (adminUrl, timeoutMs = 3600000) {
   };
 }
 
-function commissionMigration (options) {
-  return tenants => require('./commission-restore').commission(options, { NS_COMMISSION_ROLE: 'migration', NS_COMMISSION_TENANTS: tenants.join(',') });
-}
-
 if (require.main === module) {
   const args = process.argv.slice(2), file = args.find(arg => !arg.startsWith('--'));
   Promise.resolve().then(() => {
     if (!file || args.some(arg => arg.startsWith('--') && arg !== '--no-load')) throw fail('MOVE_USAGE', 'move.js <cohort.json> [--no-load]');
     const plan = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return move(plan, { post: httpPost(process.env.NS_MOVE_ADMIN_URL || ''), commission: commissionMigration(require('./bootstrap').input()),
+    return move(plan, { post: httpPost(process.env.NS_MOVE_ADMIN_URL || ''),
       load: !args.includes('--no-load'), log: event => console.error(JSON.stringify(event)) });
   }).then(result => console.log(JSON.stringify(result)))
     .catch(error => { console.error(JSON.stringify({ code: error.code || 'MOVE_FAILED', ...(error.detail ? { detail: error.detail } : {}) })); process.exitCode = 1; });
 }
-module.exports = { move, validate, httpPost, commissionMigration };
+module.exports = { move, validate, httpPost };
