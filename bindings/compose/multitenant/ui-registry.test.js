@@ -13,12 +13,12 @@ test('registry UI accepts exact v2 config and rejects source paths, static roste
     const value = config(); mutate(value); assert.throws(() => ui.parse(value), /UI_REGISTRY_CONFIG_INVALID/);
   }
 });
-test('read-only privilege guard refuses clinical/column access, privileged roles and extra definer capability', async () => {
-  const base = { rolcanlogin: true, rolsuper: false, rolbypassrls: false, rolreplication: false, rolcreatedb: false, rolcreaterole: false, member: false, data_access: false, extra_definer: false, sequence_access: false };
-  await ui.authority({ readOnly: async () => ({ rows: [base] }) }, 'ui_registry');
+test('start check refuses a login that cannot log in or can bypass row-level security (core C6(1))', async () => {
+  const base = { rolcanlogin: true, rolsuper: false, rolbypassrls: false };
+  await ui.authority({ readOnly: async () => ({ rows: [base] }) });
   for (const key of Object.keys(base)) {
     const row = { ...base, [key]: !base[key] };
-    await assert.rejects(ui.authority({ readOnly: async () => ({ rows: [row] }) }, 'ui_registry'), /UI_REGISTRY_AUTHORITY_UNSAFE/);
+    await assert.rejects(ui.authority({ readOnly: async () => ({ rows: [row] }) }), /UI_REGISTRY_AUTHORITY_UNSAFE/);
   }
 });
 test('actual resolver admits a new alias on revision, refuses removed/private/conflicting hosts and bounds both caches', { skip: !core }, async () => {

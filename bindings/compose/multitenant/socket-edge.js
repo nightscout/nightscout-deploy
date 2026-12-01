@@ -19,6 +19,12 @@ const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
 const HOP = ['connection', 'keep-alive', 'proxy-connection', 'te', 'trailer', 'upgrade'];
+// Realtime restart (core C5(6)): the route is the tenant's slice by ordinal, so a slice that is not
+// ready (its connect fails, or it refuses the handshake 503 until its /healthz/ready holds) cannot
+// be routed around. Every 503 here carries a Retry-After jittered over this constant bound, so
+// clients of a restarting slice spread their retries; a slice's own 503 passes through with its own.
+const RETRY_AFTER_SECONDS = Object.freeze({ min: 1, max: 5 });
+const retryAfter = () => String(RETRY_AFTER_SECONDS.min + Math.floor(Math.random() * (RETRY_AFTER_SECONDS.max - RETRY_AFTER_SECONDS.min + 1)));
 function withoutHop(headers) {
   const named = String(headers.connection || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean);
   const out = {};
@@ -36,8 +42,9 @@ function create({ resolver, placement, timeoutMs = 60000, connectTimeoutMs = 500
   const destinations = new Map();
   let closing = false;
   const refused = (target, status) => {
-    if (target.writeHead) { if (!target.headersSent) target.writeHead(status); target.end(); }
-    else { target.end('HTTP/1.1 ' + status + ' Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); }
+    const retry = status === 503 ? retryAfter() : null;
+    if (target.writeHead) { if (!target.headersSent) target.writeHead(status, retry ? { 'Retry-After': retry } : {}); target.end(); }
+    else { target.end('HTTP/1.1 ' + status + ' Unavailable\r\n' + (retry ? 'Retry-After: ' + retry + '\r\n' : '') + 'Connection: close\r\nContent-Length: 0\r\n\r\n'); }
   };
   function destinationOf(url) {
     let entry = destinations.get(url.origin);
@@ -171,4 +178,4 @@ async function main(source = process.env) {
   } catch (error) { await resolver.close(); throw error; }
 }
 if (require.main === module) main().catch(() => { process.stderr.write('Socket edge unavailable\n'); process.exitCode = 1; });
-module.exports = { create, main };
+module.exports = { create, main, RETRY_AFTER_SECONDS };

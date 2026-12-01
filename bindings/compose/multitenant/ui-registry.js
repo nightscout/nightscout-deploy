@@ -16,24 +16,12 @@ function parse(config) {
       !Number.isSafeInteger(r.maxInflight) || r.maxInflight < 1 || r.maxInflight > 256) throw fail('UI_REGISTRY_CONFIG_INVALID');
   return Object.freeze({ ...r, theme: config.theme });
 }
-async function authority(connection, namespace) {
-  const rows = (await connection.readOnly(`SELECT r.rolcanlogin,r.rolsuper,r.rolbypassrls,r.rolreplication,r.rolcreatedb,r.rolcreaterole,
-    EXISTS(SELECT 1 FROM pg_catalog.pg_roles x WHERE x.oid<>r.oid AND pg_catalog.pg_has_role(r.oid,x.oid,'MEMBER')) AS member,
-    EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
-      AND c.relkind IN ('r','p','v','m','f') AND (
-        pg_catalog.pg_has_role(r.oid,c.relowner,'MEMBER') OR
-        pg_catalog.has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR
-        pg_catalog.has_any_column_privilege(r.oid,c.oid,'INSERT,UPDATE,REFERENCES') OR
-        ((n.nspname<>$1 OR c.relname<>'schema_migrations') AND pg_catalog.has_any_column_privilege(r.oid,c.oid,'SELECT')))) AS data_access,
-    EXISTS(SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
-      WHERE p.prosecdef AND n.nspname NOT IN ('pg_catalog','information_schema')
-      AND pg_catalog.has_function_privilege(r.oid,p.oid,'EXECUTE')
-      AND NOT(n.nspname=$1 AND p.oid IN (pg_catalog.to_regprocedure($1||'.tenant_registry_lookup(text,text)'),pg_catalog.to_regprocedure($1||'.tenant_registry_revision()'),pg_catalog.to_regprocedure($1||'.tenant_registry_changed(bigint,uuid[])')))) AS extra_definer,
-    EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND CASE WHEN c.relkind='S' THEN pg_catalog.has_sequence_privilege(r.oid,c.oid,'USAGE,SELECT,UPDATE') ELSE false END) AS sequence_access
-    FROM pg_catalog.pg_roles r WHERE r.rolname=current_user`, [namespace])).rows;
-  if (rows.length !== 1 || !rows[0].rolcanlogin || ['rolsuper', 'rolbypassrls', 'rolreplication', 'rolcreatedb', 'rolcreaterole', 'member', 'data_access', 'extra_definer', 'sequence_access'].some(key => rows[0][key])) throw fail('UI_REGISTRY_AUTHORITY_UNSAFE');
+// The ui login at start (core contracts C6(1)): it can log in and cannot bypass row-level
+// security. Its reach (the registry functions only) is the deployment's grants, verified once
+// per deployment by bootstrap, not here.
+async function authority(connection) {
+  const rows = (await connection.readOnly('SELECT r.rolcanlogin,r.rolsuper,r.rolbypassrls FROM pg_catalog.pg_roles r WHERE r.rolname=current_user')).rows;
+  if (rows.length !== 1 || !rows[0].rolcanlogin || rows[0].rolsuper || rows[0].rolbypassrls) throw fail('UI_REGISTRY_AUTHORITY_UNSAFE');
 }
 function create({ settings, store, resolverFactory, close = async () => {}, resolverOptions = {} }) {
   let inflight = 0, closed = false, closing;
@@ -64,7 +52,7 @@ async function open({ config, source = process.env, root = ROOT } = {}) {
     connectionTimeoutMillis: 2000, statement_timeout: 2000, query_timeout: 2500, application_name: 'nightscout-ui-registry' });
   let reader;
   try {
-    await authority(connection, settings.namespace);
+    await authority(connection);
     const store = require(path.join(root, 'lib/tenant-registry/postgres')).create({ connection, namespace: settings.namespace });
     reader = create({ settings, store, resolverFactory: require(path.join(root, 'lib/tenant-registry/resolver')).createRegistryResolver, close: () => connection.end() });
     await reader.start();

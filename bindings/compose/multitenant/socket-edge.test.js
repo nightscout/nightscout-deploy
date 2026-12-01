@@ -198,3 +198,27 @@ test('websocket upgrades through a named destination use the resolved address', 
     assert.ok(resolver.lookups <= 2, 'destination lookups ' + resolver.lookups);
   } finally { resolver.restore(); for (const s of clients) s.destroy(); await edge.close(); for (const s of sockets) s.destroy(); await new Promise(resolve => backend.close(resolve)); }
 });
+test('a slice that is not ready: socket-edge answers 503 with a Retry-After within the constant bound (core C5(6))', async () => {
+  const { RETRY_AFTER_SECONDS: bound } = require('./socket-edge');
+  const within = value => { const n = Number(value); assert.ok(Number.isInteger(n) && n >= bound.min && n <= bound.max, 'Retry-After ' + value); };
+  // The slice is down (its address refuses connections), then up but refusing new sessions until ready.
+  const reserve = http.createServer(); const down = await listen(reserve); await new Promise(resolve => reserve.close(resolve));
+  let destination = down;
+  const slice = http.createServer((req, res) => { res.writeHead(503, { 'Retry-After': '3' }); res.end(); });
+  slice.on('upgrade', (req, socket) => socket.end('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 3\r\nContent-Length: 0\r\n\r\n'));
+  const notReady = await listen(slice);
+  const edge = create({ resolver: { resolveTenant: async () => 'tenant', close: async () => {} }, placement: { route: () => ({ consumerOrigin: destination }) } });
+  const origin = await listen(edge.server);
+  const head = () => new Promise((resolve, reject) => http.get(origin + '/socket.io/?EIO=4&transport=polling', { agent: false }, res => { res.resume(); res.on('end', () => resolve(res)); }).on('error', reject));
+  const upgrade = () => new Promise((resolve, reject) => {
+    const url = new URL(origin), socket = net.connect(Number(url.port), '127.0.0.1', () => socket.write('GET /socket.io/?EIO=4&transport=websocket HTTP/1.1\r\nHost: tenant.example.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'));
+    let text = ''; socket.on('data', chunk => { text += chunk; }); socket.on('end', () => resolve(text)); socket.on('close', () => resolve(text)); socket.on('error', reject);
+  });
+  try {
+    const polling = await head(); assert.equal(polling.statusCode, 503); within(polling.headers['retry-after']);
+    const refused = await upgrade(); assert.match(refused, /^HTTP\/1\.1 503 /); within(/\r\nRetry-After: (\d+)\r\n/.exec(refused)[1]);
+    destination = notReady;
+    const passed = await head(); assert.equal(passed.statusCode, 503); assert.equal(passed.headers['retry-after'], '3', 'the slice\'s own answer passes through');
+    const upgraded = await upgrade(); assert.match(upgraded, /^HTTP\/1\.1 503 /); within(/\r\nRetry-After: (\d+)\r\n/.exec(upgraded)[1]);
+  } finally { await edge.close(); await new Promise(resolve => slice.close(resolve)); }
+});
