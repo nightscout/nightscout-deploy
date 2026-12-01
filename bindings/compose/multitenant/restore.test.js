@@ -26,6 +26,18 @@ test('operator config refuses a public target, shared lock and missing explicit 
   assert.throws(() => validateConfig({ ...config(), intakeProfile: {} }, env), { code: 'COMPOSE_OPERATOR_CONFIG_REFUSED' });
 });
 
+test('operator config accepts the lean storage-key schema as namespaces.storageKeys, and only that non-kind key', () => {
+  // As render.js writes it: config.js layout puts the storage-key schema in namespaces.storageKeys.
+  const rendered = config(); rendered.namespaces.storageKeys = 'demo_storage_keys';
+  assert.equal(validateConfig(rendered, env).namespaces.storageKeys, 'demo_storage_keys');
+  const other = config(); other.namespaces.otherKeys = 'demo_other';
+  assert.throws(() => validateConfig(other, env), { code: 'COMPOSE_OPERATOR_CONFIG_REFUSED' });
+  const badValue = config(); badValue.namespaces.storageKeys = 'Demo-Keys';
+  assert.throws(() => validateConfig(badValue, env), { code: 'COMPOSE_OPERATOR_CONFIG_REFUSED' });
+  const shared = config(); shared.namespaces.storageKeys = 'demo_entries';
+  assert.throws(() => validateConfig(shared, env), { code: 'COMPOSE_OPERATOR_CONFIG_REFUSED' });
+});
+
 test('operator CLI requires an explicit tenant, private directory and exact restore digest', () => {
   assert.equal(argumentsFor(['export', '--tenant', A, '--directory', '/run/ns-artifacts']).command, 'export');
   assert.throws(() => argumentsFor(['restore', '--tenant', A, '--directory', '/run/ns-artifacts']), { code: 'COMPOSE_OPERATOR_USAGE' });

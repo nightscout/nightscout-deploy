@@ -10,6 +10,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const NAME = /^[a-z][a-z0-9_]{0,62}$/;
 const fail = code => Object.assign(new Error(code), { code });
 const validName = value => typeof value === 'string' && NAME.test(value) && value !== 'public' && value !== 'information_schema' && !value.startsWith('pg_');
+// The namespaces map is keyed by catalogue kind, plus the lean storage-key schema under its layout
+// name `storageKeys` (config.js layout; core lib/tenant-lifecycle reads namespaces.storageKeys).
+const STORAGE_KEYS = 'storageKeys';
 const exact = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k)) && keys.every(k => Object.hasOwn(v, k));
 
 function validateConfig (value, env = process.env, requireTokens = true) {
@@ -29,7 +32,7 @@ function validateConfig (value, env = process.env, requireTokens = true) {
         typeof row.key === 'string' && /^[1-9][0-9]{0,18}$/.test(row.key) && BigInt(row.key) <= 9223372036854775807n) ||
       new Set(value.control.locks.map(row => row.tenant)).size !== 2 || new Set(value.control.locks.map(row => row.key)).size !== 2) ||
       !value.namespaces || typeof value.namespaces !== 'object' || Array.isArray(value.namespaces) ||
-      !Object.entries(value.namespaces).every(([key, namespace]) => validName(key) && validName(namespace)) ||
+      !Object.entries(value.namespaces).every(([key, namespace]) => (validName(key) || key === STORAGE_KEYS) && validName(namespace)) ||
       new Set(Object.values(value.namespaces)).size !== Object.keys(value.namespaces).length ||
       !Array.isArray(value.catalogues) || !value.catalogues.length ||
       !value.catalogues.every(row => validName(row.kind) && Object.hasOwn(value.namespaces, row.kind)) ||
