@@ -166,7 +166,9 @@ The device-status seal job (`lib/ns/seal.libsonnet`) is always rendered: CronJob
 other credentials: `ns-credentials-seal` (passwords; only the provision Job's bootstrap container mounts it, as an optional
 volume so a fixture restored from before the seal logins still starts) and `ns-config-seal` (connection strings; only the
 CronJob references it, as `NS_DEVICESTATUS_SEAL_URI` and `NS_DEVICESTATUS_SEAL_OWNER_URI`). A restored fixture needs both Secrets
-created and `bootstrap` run once before its first seal run. Maintenance health: a missing partition for tomorrow, or a failed
+created, with `scripts/secrets.sh seal-seed <namespace> <app image>` after its Secrets are imported and before the stores are
+installed (it adds those two and changes no other Secret; both present is a no-op, one present is refused), and `bootstrap`
+(the provision Job) run once before its first seal run. Maintenance health: a missing partition for tomorrow, or a failed
 tenant, exits 1 with `nextDayPartition` false in the job's one JSON log line, which shows as a failed Job (`kubectl get jobs`);
 it never changes a serving role's readiness, and there is no metrics endpoint.
 

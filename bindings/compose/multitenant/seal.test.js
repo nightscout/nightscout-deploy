@@ -102,3 +102,24 @@ test('ensure creates both logins with the measured attributes and issues only th
     assert.deepEqual(log.filter(sql => /^GRANT/.test(sql)), granted);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('addSeed (a deployment restored from before the seal logins): adds the seed once, never changes an existing one, refuses a partial one', () => {
+  const dir = tmp(), creds = path.join(dir, 'c');
+  try {
+    credentials.seed(creds);
+    const snapshot = () => JSON.stringify(fs.readdirSync(creds, { recursive: true }).filter(name => !/^seal(\/|$)/.test(name)).sort()
+      .map(name => [name, fs.statSync(path.join(creds, name)).isFile() ? fs.readFileSync(path.join(creds, name), 'utf8') : null]));
+    const before = snapshot();
+    assert.equal(seal.read(creds), null);
+    assert.deepEqual(seal.addSeed(creds), { seal: 'added' });
+    const seeded = seal.read(creds);
+    assert.deepEqual(Object.keys(seeded), ['seal_owner', 'seal_operator']);
+    assert.deepEqual(seal.addSeed(creds), { seal: 'present' });
+    assert.deepEqual(seal.read(creds), seeded);
+    // No staging directory is left, and no other role's seed moved.
+    assert.deepEqual(fs.readdirSync(creds).filter(name => name.startsWith('.seal-')), []);
+    assert.equal(snapshot(), before);
+    fs.rmSync(path.join(creds, 'seal', 'seal_operator'));
+    assert.throws(() => seal.addSeed(creds), /SEEDED_SEAL_CREDENTIAL_MISSING/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

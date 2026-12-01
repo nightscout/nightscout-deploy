@@ -16,6 +16,11 @@
 # ns-credentials-seal (the two passwords; mounted only by the provision Job) and ns-config-seal (the two connection
 # strings; referenced only by the devicestatus-seal CronJob).
 #
+# `scripts/secrets.sh seal-seed <namespace> <app image>` adds only those two Secrets to a namespace whose other Secrets
+# already exist (a fixture restored from before the seal logins, after the fixture's Secrets are imported and before
+# the stores or the provision Job are installed). Idempotent: when both exist it changes nothing; when exactly one exists
+# it refuses. No other Secret is read, created or replaced. The provision Job then creates the logins (bootstrap, existing path).
+#
 # Creates ns-postgres-password, ns-vault-tls, ns-ca (CA signing key discarded),
 # ns-credentials-postgres and ns-credentials-vault (one PostgreSQL password per deployment role
 # and the Vault token ids; mounted only by the provision Job), ns-config-<role> (each role's
@@ -31,9 +36,9 @@
 set -euo pipefail
 umask 077
 
-usage() { echo "usage: $0 seed <namespace> <app image>" >&2; exit 64; }
-[ $# -eq 3 ] && [ "$1" = seed ] || usage
-ns=$2 image=$3
+usage() { echo "usage: $0 seed|seal-seed <namespace> <app image>" >&2; exit 64; }
+[ $# -eq 3 ] && { [ "$1" = seed ] || [ "$1" = seal-seed ]; } || usage
+mode=$1 ns=$2 image=$3
 : "${NS_KUBE_CONTEXT:?Supply an explicit operator kube context}"
 : "${NS_RUN_ID:?Supply the rendered runId}"
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -46,6 +51,24 @@ signing_valid() { [ -f "$1" ] && [ ! -L "$1" ] && grep -Eqx '[a-f0-9]{64}' "$1" 
 created=()
 secret() { local name=$1; shift; k create secret generic "$name" "$@" >/dev/null; created+=("$name"); }
 from_dir() { local dir=$1 file; for file in "$dir"/*; do [ -f "$file" ] && printf -- '--from-file=%s=%s\n' "$(basename "$file")" "$file"; done; }
+
+if [ "$mode" = seal-seed ]; then
+  have=0
+  for name in ns-credentials-seal ns-config-seal; do
+    k get secret "$name" >/dev/null 2>&1 && have=$((have + 1))
+  done
+  if [ "$have" -eq 2 ]; then echo '{"state":"seal-present","secrets":[]}'; exit 0; fi
+  [ "$have" -eq 0 ] || { echo 'REFUSED: exactly one of ns-credentials-seal, ns-config-seal exists' >&2; exit 65; }
+  mkdir -m 700 "$work/seed"
+  docker run --rm --network none --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" -w /opt/app \
+    -v "$work/seed:/seed" -v "$here/ops:/run/ns-overlay:ro" \
+    --entrypoint node "$image" /run/ns-overlay/seal-seed.cjs >/dev/null
+  mapfile -t args < <(from_dir "$work/seed/credentials/seal"); secret ns-credentials-seal "${args[@]}"
+  mapfile -t args < <(from_dir "$work/seed/roles/seal"); secret ns-config-seal "${args[@]}"
+  k label secret "${created[@]}" "nightscout.org/run-id=$NS_RUN_ID" >/dev/null
+  printf '{"state":"seal-seeded","secrets":[%s]}\n' "$(printf '"%s",' "${created[@]}" | sed 's/,$//')"
+  exit 0
+fi
 
 head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$work/postgres-password"
 (

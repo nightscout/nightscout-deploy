@@ -26,10 +26,26 @@ const fail = code => Object.assign(new Error(code), { code });
 const SEAL_OWNER_ATTRIBUTES = Object.freeze({ bypassrls: true });
 
 const directory = credentials => path.join(credentials, 'seal');
+function write (dir) {
+  fs.mkdirSync(dir, { mode: 0o700 });
+  for (const kind of KINDS) fs.writeFileSync(path.join(dir, kind), crypto.randomBytes(32).toString('hex') + '\n', { mode: 0o600, flag: 'wx' });
+}
 function seed (credentials) {
-  fs.mkdirSync(directory(credentials), { mode: 0o700 });
-  for (const kind of KINDS) fs.writeFileSync(path.join(directory(credentials), kind), crypto.randomBytes(32).toString('hex') + '\n', { mode: 0o600, flag: 'wx' });
+  write(directory(credentials));
   return { seal: KINDS.length };
+}
+// A deployment seeded before the seal logins existed (a restored fixture) has no seal directory: add it, once.
+// Idempotent: a complete seed is validated and left alone (no password changes); a partial one is refused by read().
+// Made beside its final name and renamed into place, so a reader never sees half of it; a lost race keeps the winner's.
+function addSeed (credentials) {
+  if (read(credentials)) return { seal: 'present' };
+  const staging = path.join(credentials, '.seal-' + crypto.randomBytes(8).toString('hex'));
+  try {
+    write(staging);
+    try { fs.renameSync(staging, directory(credentials)); } catch (error) { if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error; }
+  } finally { fs.rmSync(staging, { recursive: true, force: true }); }
+  read(credentials);
+  return { seal: 'added' };
 }
 // null when not seeded; otherwise every value, or a refusal.
 function read (credentials) {
@@ -90,4 +106,17 @@ async function ensure ({ admin, l, credentials }) {
   return { seal: 'ready' };
 }
 
-module.exports = { KINDS, SEAL_OWNER_ATTRIBUTES, directory, seed, read, roles, grants, render, ensure };
+module.exports = { KINDS, SEAL_OWNER_ATTRIBUTES, directory, seed, addSeed, read, roles, grants, render, ensure };
+
+// `node seal.js add-seed <credentials dir>`: for a deployment restored from before the seal logins (demo.sh bootstrap and up,
+// beside credentials.js add-owner-settings). Changes nothing else.
+if (require.main === module) {
+  try {
+    if (process.argv[2] !== 'add-seed' || process.argv.length !== 4) throw fail('SEAL_USAGE');
+    process.umask(0o077);
+    console.log(JSON.stringify({ state: 'seal-seed', ...addSeed(path.resolve(process.argv[3])) }));
+  } catch (error) {
+    console.error(JSON.stringify({ error: /^[A-Z0-9_]{1,80}$/.test(error?.code || '') ? error.code : 'SEAL_SEED_FAILED' }));
+    process.exitCode = 1;
+  }
+}
