@@ -17,6 +17,12 @@
 //                                        It does include the recommission readiness grants (core C6(3),
 //                                        FIX-LMGEN option B, 2026-12-01), so the load step's restore window is
 //                                        admitted on the native catalogue; a core without them is refused here.
+//   loadGrants (below)                   the cohort history load (`nightscout load`, core lib/tenant-archive/import.js)
+//                                        writes as this login (core C6(3), ruled 2026-12-01, M1 option (a)): core's
+//                                        restore-mode insertion grants on the archive's six domains, as core gives the
+//                                        operator login (ordinary-deployment-grants insertionGrants mode 'restore'), and
+//                                        the tenant write clock's floor (SELECT(tenant_id,last_stamp), UPDATE(last_stamp)).
+//                                        The evaluator pending mark is writer-driven.grants above. Nothing else.
 // Restore authority is per deployment and operator role (core C6(5)): core admits this role's restore
 // window for every tenant without an inactive tenant_lifecycle_restore_authority row (a revocation).
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
@@ -45,8 +51,29 @@ function grants (l) {
     ...require('../../lib/legacy-move/record-postgres').grants({ namespace: schema(l), writer: who }),
     ...require('../../lib/tenant-activity/postgres').grants({ namespace: ns.control, operator: who }),
     ...require('../../lib/writer-driven').grants({ namespace: ns.eval_checkpoint, roles: [who] }),
-    ...windowGrants(ns.control, who)
+    ...windowGrants(ns.control, who),
+    ...loadGrants(l)
   ];
+}
+
+// The cohort load's target grants (core lib/tenant-archive/import.js: COPY into session staging, insert under the
+// tenant binding, the seal lock and sealed days for device status, the clock floor). Same layout rule as core's
+// ordinary-deployment-grants: lean entries and treatments name the storage-keys catalogue, device status its namespace.
+function loadGrants (l) {
+  const ns = l.namespaces, who = role(l), keys = ns.storageKeys, q = require('./config').quote;
+  const { insertionGrants } = require('../../lib/server/ordinary-deployment-grants');
+  const layout = domain => keys && ['entries', 'treatments'].includes(domain)
+    ? { storageKeysNamespace: keys, catalogue: require('../../lib/storage/lean-storage-keys').domainCatalogue(domain) }
+    : keys && domain === 'devicestatus' ? { storageKeysNamespace: keys } : {};
+  const sql = [];
+  for (const domain of require('../../lib/tenant-archive/format').DOMAINS) {
+    sql.push('GRANT USAGE ON SCHEMA ' + q(ns[domain]) + ' TO ' + q(who));
+    sql.push(...insertionGrants({ namespace: ns[domain], domain, role: who, mode: 'restore', ...layout(domain) }));
+  }
+  sql.push('GRANT USAGE ON SCHEMA ' + q(ns.clock) + ' TO ' + q(who));
+  sql.push('GRANT SELECT (tenant_id,last_stamp), UPDATE (last_stamp) ON ' + q(ns.clock) + '.' + q('tenant_write_clock') + ' TO ' + q(who));
+  // The storage-keys grants repeat for each lean domain; one copy each.
+  return [...new Set(sql)];
 }
 
 function windowGrants (namespace, who) {
@@ -84,4 +111,4 @@ async function ensure ({ admin, pg, l, credentials, options = {} }) {
   return { migration: 'ready' };
 }
 
-module.exports = { NAME, directory, seed, read, role, schema, grants, render, ensure };
+module.exports = { NAME, directory, seed, read, role, schema, grants, loadGrants, render, ensure };
