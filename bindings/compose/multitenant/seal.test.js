@@ -11,7 +11,7 @@ test('the seal logins are not layout roles, so no serving, readiness or lifetime
   const l = plan.layout(), names = Object.values(seal.roles(l));
   assert.deepEqual(names, ['nsdemo_seal_owner', 'nsdemo_seal_operator']);
   for (const name of names) assert.ok(!Object.values(l.roles).includes(name));
-  const everything = plan.grants(l, { nativeSelection: plan.nativeSelection(l.prefix) }).join('\n');
+  const everything = plan.grants(l).join('\n');
   for (const name of names) assert.ok(!everything.includes(name));
   // Seeded credentials of the layout roles do not include them either.
   assert.ok(!plan.loginRoleKinds(l).some(kind => seal.KINDS.includes(kind)));

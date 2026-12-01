@@ -45,13 +45,12 @@ function grants (l) {
     ...require('../../lib/legacy-move/record-postgres').grants({ namespace: schema(l), writer: who }),
     ...require('../../lib/tenant-activity/postgres').grants({ namespace: ns.control, operator: who }),
     ...require('../../lib/writer-driven').grants({ namespace: ns.eval_checkpoint, roles: [who] }),
-    ...windowGrants(ns.control, who, l.prefix)
+    ...windowGrants(ns.control, who)
   ];
 }
 
-function windowGrants (namespace, who, prefix) {
-  const sql = require('../../lib/tenant-lifecycle/maintenance-window').operatorGrants({ namespace, role: who,
-    nativeSelection: require('./config').nativeSelection(prefix), recommission: false });
+function windowGrants (namespace, who) {
+  const sql = require('../../lib/tenant-lifecycle/maintenance-window').operatorGrants({ namespace, role: who, recommission: false });
   // A core older than the `recommission` option ignores it and adds the recommission control.
   if (sql.some(line => /deletion_request_id|paused_before_deletion/.test(line))) throw fail('MIGRATION_GRANTS_RECOMMISSION_UNSUPPORTED');
   // A core before C6(3) option B leaves the readiness grants out and every load's window is refused.

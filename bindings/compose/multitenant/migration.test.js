@@ -33,7 +33,7 @@ test('with a seed: the admin document carries the migration login, and the grant
     const sql = migration.grants(l).join('\n');
     assert.match(sql, /tenant_lifecycle_restore_authority" TO "nsdemo_migration"/);
     assert.match(sql, /GRANT UPDATE \(phase,generation,claim_id,artifact_digest\) ON "nsdemo_control"."tenant_lifecycle_windows" TO "nsdemo_migration"/);
-    // Core O7 and C6(3): the native selection is bound; the recommission readiness grants are held,
+    // Core O7 and C6(3): the recommission readiness grants are held,
     // the recommission control's tenant_activity write is not.
     assert.doesNotMatch(sql, /deletion_request_id|paused_before_deletion/);
     assert.match(sql, /GRANT INSERT \([a-z_,]+\), UPDATE \(activated\) ON "nsdemo_control"\.tenant_lifecycle_recommission TO "nsdemo_migration"/);
@@ -42,7 +42,5 @@ test('with a seed: the admin document carries the migration login, and the grant
     const settings = require('../../lib/server/serve/deployment-settings');
     const value = settings.configuration('admin', settings.withSecrets({ NS_SECRETS_DIR: path.join(output, 'admin'), NS_VAULT_ADDR: 'https://vault:8200', NS_PROVISIONER_PG: 'x', ADMIN_PORT: '1342', NS_MIGRATION_MULTITENANT_URL: 'http://api:1337' }));
     assert.equal(value.migration.namespace, 'nsdemo_migration');
-    // The load step's restore window binds the deployment's native selection.
-    assert.equal(value.migration.nativeSelection.binding.lifecycleNamespace, 'nsdemo_control');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

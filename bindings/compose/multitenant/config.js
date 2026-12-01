@@ -41,7 +41,7 @@ function catalogues(env = process.env) {
     legacy:require('../../lib/secrets/legacy-credentials-candidate.json'), access:require('../../lib/tenant-authorization/access-candidate.json'),
     clock:require('../../migrations/candidates/postgres-write-clock-v1.json'), rt_checkpoint:require('../../migrations/candidates/postgres-realtime-output-v2.json'),
     eval_checkpoint:require('../../migrations/candidates/postgres-evaluator-work-v2.json'), alarm:require('../../migrations/candidates/postgres-alarm-suppression-v1.json'),
-    outbox:require('../../lib/tenant-notifications/postgres-candidate.json'),control:require('../../lib/tenant-lifecycle/native-selection').catalogue(nativeSelection()),
+    outbox:require('../../lib/tenant-notifications/postgres-candidate.json'),control:require('../../lib/tenant-lifecycle/native-selection').catalogue(),
     registry:require('../../lib/tenant-registry/postgres-candidate.json'),
     display_settings:require('../../lib/tenant-settings/postgres-candidate.json'),
     operator_policy:require('../../lib/operator-policy/postgres-candidate.json'),
