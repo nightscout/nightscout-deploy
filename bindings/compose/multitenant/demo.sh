@@ -82,8 +82,7 @@ case "${1:-}" in
     "${compose[@]}" --profile ops run --rm --no-deps primer node deploy/multitenant/prime.js prime
     node publish-primer.js "$(dirname "$replica_file")"
     if [[ "$1" = demo ]]; then
-      # Only the restore demonstration needs restore authority; ordinary priming never grants it.
-      "${compose[@]}" --profile ops run --rm --no-deps -e NS_DEMO_TENANTS="${NS_DEMO_TENANTS:-2}" bootstrap node deploy/multitenant/commission-restore.js
+      # Restore authority is per deployment and operator role (core C6(5)); there is no granting step.
       exec "${compose[@]}" --profile ops run --rm --no-deps demo
     fi
     ;;

@@ -90,12 +90,11 @@ function commands (selected, command, detail) {
       up(...selected.apis, ...selected.realtime, ...selected.evaluators, 'tenant-admin', 'ui', 'nginx')];
   }
   if (command === 'prime' || command === 'demo') {
-    // Restore authority is granted only for the restore demonstration, never by ordinary priming.
+    // Restore authority is per deployment and operator role (core C6(5)); no step grants it.
     return [
       run('primer', 'node', 'deploy/multitenant/prime.js', 'provision'),
       run('primer', 'node', 'deploy/multitenant/prime.js', 'prime'), node(path.join(selected.base, 'publish-primer.js'), selected.state),
-      ...(command === 'demo' ? [compose('--profile', 'ops', 'run', '--rm', '--no-deps', '-e', 'NS_DEMO_TENANTS=' + (process.env.NS_DEMO_TENANTS || '2'),
-        'bootstrap', 'node', 'deploy/multitenant/commission-restore.js'), run('demo')] : [])];
+      ...(command === 'demo' ? [run('demo')] : [])];
   }
   if (command === 'secret-id') return [run('vault-agent-bootstrap', 'node', '/run/ns-overlay/vault-agent-bootstrap.js', 'secret-id')];
   if (command === 'agent' && ['stop', 'start', 'logs'].includes(detail)) return [compose(detail, 'vault-agent')];
