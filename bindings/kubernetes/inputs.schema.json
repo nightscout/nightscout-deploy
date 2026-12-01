@@ -164,7 +164,7 @@
     },
     "postgresSizing": {
       "description": "PostgreSQL tier from lib/ns/postgres-sizing.json (settings, requests, claim); null keeps the image defaults.",
-      "enum": [null, "1k", "5k", "10k"]
+      "enum": [null, "1k", "3k", "5k", "10k"]
     },
     "postgresDataChecksums": {
       "type": ["boolean", "null"],
