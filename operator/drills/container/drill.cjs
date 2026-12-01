@@ -24,7 +24,7 @@ const code = error => /^[A-Z][A-Z0-9_]{1,100}$/.test(error?.code || '') ? error.
 
 function context () {
   if (process.env.NS_DEMO_CONFIRM_SYNTHETIC !== '1') throw fail('DRILL_SYNTHETIC_CONFIRMATION_REQUIRED');
-  const config = operator.loadConfig(), [a, b] = config.tenants;
+  const config = operator.loadDemoConfig(), [a, b] = config.tenants;
   const api = (tenant, route, options = {}) => demo.request(config, tenant, route, options);
   const write = (tenant, id, value) => api(tenant, '/api/v3/entries/' + id, { method: 'PUT', body: value });
   const read = async (tenant, id) => (await api(tenant, '/api/v3/entries/' + id)).result;

@@ -9,7 +9,7 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function wait(fn,code,ms=30000){const end=Date.now()+ms;let last;do{try{last=await fn();if(last)return last;}catch(e){last=e.code||e.message;}await pause(200);}while(Date.now()<end);throw Object.assign(Error(code),{code,observation:last});}
 async function client(mode){
  const root=process.cwd(),demo=require(path.join(root,'deploy/multitenant/demo')),operator=require(path.join(root,'deploy/multitenant/restore'));
- assert.equal(process.env.NS_DEMO_CONFIRM_SYNTHETIC,'1');const config=operator.loadConfig();
+ assert.equal(process.env.NS_DEMO_CONFIRM_SYNTHETIC,'1');const config=operator.loadDemoConfig();
  const file='/run/ns-drill-state/revision-expect.json';
  if(mode==='seed'){
   for(const tenant of config.tenants){const old=(await demo.request(config,tenant,'/api/v3/entries?limit=1000')).result;assert(Array.isArray(old));for(const row of old)await demo.request(config,tenant,'/api/v3/entries/'+row.identifier,{method:'DELETE'});}
@@ -54,7 +54,7 @@ async function main() {
   if (process.argv[2] === 'write') {
     assert.equal(process.env.NS_DEMO_CONFIRM_SYNTHETIC, '1');
     const file = '/run/ns-drill-state/revision-expect.json', expected = JSON.parse(fs.readFileSync(file));
-    const root = process.cwd(), config = require(path.join(root, 'deploy/multitenant/restore')).loadConfig();
+    const root = process.cwd(), config = require(path.join(root, 'deploy/multitenant/restore')).loadDemoConfig();
     const demo = require(path.join(root, 'deploy/multitenant/demo')), row = expected[1];
     const value = row.value === 177 ? 178 : 177;
     await demo.request(config, config.tenants.find(t => t.id === row.tenant), '/api/v3/entries/' + row.id, { method: 'PATCH', body: { sgv: value } });
