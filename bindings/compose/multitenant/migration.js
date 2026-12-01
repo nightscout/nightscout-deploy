@@ -14,6 +14,9 @@
 //                                        recommission control's wider UPDATE on tenant_activity would make
 //                                        core's activity screen refuse the controller's operator capability
 //                                        (ACTIVITY_STORE_UNSAFE), so a core without the option is refused here.
+//                                        It does include the recommission readiness grants (core C6(3),
+//                                        FIX-LMGEN option B, 2026-12-01), so the load step's restore window is
+//                                        admitted on the native catalogue; a core without them is refused here.
 // A tenant's restore authority row (tenant_lifecycle_restore_authority, this role's oid) is added
 // when the tenant is commissioned (commission-restore.js); without it core refuses the window.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
@@ -51,6 +54,8 @@ function windowGrants (namespace, who, prefix) {
     nativeSelection: require('./config').nativeSelection(prefix), recommission: false });
   // A core older than the `recommission` option ignores it and adds the recommission control.
   if (sql.some(line => /deletion_request_id|paused_before_deletion/.test(line))) throw fail('MIGRATION_GRANTS_RECOMMISSION_UNSUPPORTED');
+  // A core before C6(3) option B leaves the readiness grants out and every load's window is refused.
+  if (!sql.some(line => /UPDATE \(activated\) ON "[a-z0-9_]+"\.tenant_lifecycle_recommission/.test(line))) throw fail('MIGRATION_GRANTS_WINDOW_UNSUPPORTED');
   return sql;
 }
 
