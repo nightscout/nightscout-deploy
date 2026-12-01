@@ -144,7 +144,10 @@ services:
       # The legacy move controller (core lib/legacy-move) is on when bootstrap seeded its login
       # (ns_migration_pg in this role's document). The loader and the legacy adapter are the
       # operator's commands (NS_MIGRATION_LOADER, NS_MIGRATION_LEGACY_COMMAND); unset, core answers
-      # MIGRATION_TOOL_UNCONFIGURED. The comparator is core's own.
+      # MIGRATION_TOOL_UNCONFIGURED. The comparator is core's own. The cohort history load writes as the
+      # migration login (core C6(3)): the operator sets NS_MIGRATION_LOADER="node deploy/multitenant/load-as-migration.js",
+      # which takes its target from this role's ns_migration_pg; each cohort tenant's root secret is
+      # ${NS_DEMO_STATE}/admin/migration/<id> and its legacy environment admin/migration-settings/<id>.json.
       NS_MIGRATION_MULTITENANT_URL: ${NS_MIGRATION_MULTITENANT_URL:-http://api:1337}
       NS_MIGRATION_COMPARATOR: ${NS_MIGRATION_COMPARATOR:-node bin/nightscout.js compare}
       NS_MIGRATION_LOADER: ${NS_MIGRATION_LOADER:-}

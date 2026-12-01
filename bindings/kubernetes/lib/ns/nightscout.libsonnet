@@ -593,16 +593,30 @@
                   { name: 'ADMIN_HOSTNAME', valueFrom: { fieldRef: { fieldPath: 'status.podIP' } } },
                   { name: 'ADMIN_PORT', value: '1342' }, { name: 'ADMIN_INSECURE_BIND_ACKNOWLEDGED', value: 'true' },
                   // The legacy move controller (core lib/legacy-move), as Compose's admin: on when the seeded
-                  // migration login's document (ns_migration_pg) is in ns-config-admin. The loader and the legacy
-                  // adapter are the operator's commands; unset, core answers MIGRATION_TOOL_UNCONFIGURED.
+                  // migration login's document (ns_migration_pg) is in ns-config-admin. The legacy adapter is the
+                  // operator's command; unset, core answers MIGRATION_TOOL_UNCONFIGURED.
                   { name: 'NS_MIGRATION_MULTITENANT_URL', value: 'http://api:1337' },
                   { name: 'NS_MIGRATION_COMPARATOR', value: 'node bin/nightscout.js compare' },
+                  // The cohort history load (core C6(3), ruled 2026-12-01): admin's child, writing as the migration
+                  // login. The wrapper takes its target from ns_migration_pg and core's layout (hence the storage
+                  // keys schema, as Compose's admin has it); no connection string is rendered. Archives go to a
+                  // disk-backed scratch volume; each cohort tenant's root secret (<id>) and legacy environment
+                  // (<id>.json) come from the optional Secret ns-migration-cohort, which the operator creates.
+                  { name: 'NS_MIGRATION_LOADER', value: 'node deploy/multitenant/load-as-migration.js' },
+                  { name: 'NS_STORAGE_KEYS_NAMESPACE', value: c.storageKeysNamespace },
+                  { name: 'NS_MIGRATION_OUTPUT_DIR', value: '/run/ns-migration-out' },
+                  { name: 'NS_MIGRATION_CREDENTIALS_DIR', value: '/run/ns-migration-cohort' },
+                  { name: 'NS_MIGRATION_SETTINGS_DIR', value: '/run/ns-migration-cohort' },
                 ],
                 readinessProbe: { httpGet: { path: '/v1/openapi.json', port: 'int-admin' }, periodSeconds: 2, timeoutSeconds: 3, failureThreshold: 30 },
                 securityContext: hardened,
-                volumeMounts: [secretMount('admin'), signingMount, caMount, tmpMount],
+                volumeMounts: [secretMount('admin'), signingMount, caMount, tmpMount,
+                               { name: 'migration-out', mountPath: '/run/ns-migration-out' },
+                               { name: 'migration-cohort', mountPath: '/run/ns-migration-cohort', readOnly: true }],
               }],
-              volumes: [configVolumes('admin')[0], signing, ca, tmp],
+              volumes: [configVolumes('admin')[0], signing, ca, tmp,
+                        { name: 'migration-out', emptyDir: { sizeLimit: '1Gi' } },
+                        { name: 'migration-cohort', secret: { secretName: 'ns-migration-cohort', defaultMode: 288, optional: true } }],
             },
           },
         },

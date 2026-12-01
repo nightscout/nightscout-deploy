@@ -2,16 +2,31 @@
 // The legacy move controller on Kubernetes, as on Compose (compose.yaml admin, prepare.js, migration.js): the seed makes
 // the migration login's password (ns-credentials-migration, provision only) and the admin document ns_migration_pg; the
 // bootstrap mounts the password (optional, so an older fixture's Secrets still apply); admin carries the controller's
-// multitenant URL and core's comparator, and no loader (the operator's command, unset as on Compose).
+// multitenant URL and core's comparator. The cohort history load (core C6(3), ruled 2026-12-01) runs as admin's child under
+// the migration login through deploy/multitenant/load-as-migration.js, with a scratch volume and the optional cohort Secret.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { execFileSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..'), multitenant = path.resolve(root, '../compose/multitenant');
 const show = expression => JSON.parse(execFileSync('tk', ['eval', 'environments/synthetic', '-e', expression], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 }));
 
-test('admin carries the move controller settings Compose gives it, and no loader', () => {
-  const env = Object.fromEntries(show('admin.deployment.spec.template.spec.containers[0].env').filter(e => 'value' in e).map(e => [e.name, e.value]));
+test('admin carries the move controller settings Compose gives it, and the cohort loader as the migration login', () => {
+  const spec = show('admin.deployment.spec.template.spec'), container = spec.containers[0];
+  const env = Object.fromEntries(container.env.filter(e => 'value' in e).map(e => [e.name, e.value]));
   assert.equal(env.NS_MIGRATION_MULTITENANT_URL, 'http://api:1337');
   assert.equal(env.NS_MIGRATION_COMPARATOR, 'node bin/nightscout.js compare');
-  assert.equal(env.NS_MIGRATION_LOADER, undefined);
+  assert.equal(env.NS_MIGRATION_LOADER, 'node deploy/multitenant/load-as-migration.js');
+  assert.equal(env.NS_STORAGE_KEYS_NAMESPACE, 'nsdemo_storage_keys');
+  assert.ok(fs.existsSync(path.join(multitenant, 'load-as-migration.js')));
+  // No connection string is rendered: the loader's target is read from ns_migration_pg in the process.
+  assert.ok(!container.env.some(e => /^NS_LOAD_/.test(e.name)));
+  assert.ok(!JSON.stringify(container.env).includes('postgres://'));
+  assert.equal(env.NS_MIGRATION_OUTPUT_DIR, '/run/ns-migration-out');
+  assert.equal(env.NS_MIGRATION_CREDENTIALS_DIR, '/run/ns-migration-cohort');
+  assert.equal(env.NS_MIGRATION_SETTINGS_DIR, '/run/ns-migration-cohort');
+  const mount = name => container.volumeMounts.find(m => m.name === name), volume = name => spec.volumes.find(v => v.name === name);
+  assert.deepEqual(mount('migration-out'), { name: 'migration-out', mountPath: '/run/ns-migration-out' });
+  assert.deepEqual(volume('migration-out').emptyDir, { sizeLimit: '1Gi' });
+  assert.deepEqual(mount('migration-cohort'), { name: 'migration-cohort', mountPath: '/run/ns-migration-cohort', readOnly: true });
+  assert.deepEqual(volume('migration-cohort').secret, { secretName: 'ns-migration-cohort', defaultMode: 288, optional: true });
   assert.ok(show('inventory').documents.admin.includes('ns_migration_pg'));
 });
 

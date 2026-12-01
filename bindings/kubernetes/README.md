@@ -175,10 +175,16 @@ it never changes a serving role's readiness, and there is no metrics endpoint.
 The legacy move controller (core `lib/legacy-move`) is on in admin as on Compose: every seed makes its login's password,
 `ns-credentials-migration` (only the provision Job's bootstrap container mounts it, optional; bootstrap creates the login
 and its grants with Compose's `migration.js`), and the admin document `ns_migration_pg` in `ns-config-admin`. Admin carries
-`NS_MIGRATION_MULTITENANT_URL=http://api:1337` and core's comparator. The loader and the legacy adapter are the
-operator's commands and are not rendered, as on Compose, so `load` answers `MIGRATION_TOOL_UNCONFIGURED` until an
-operator supplies them. `move.js` reaches admin from a pod labelled `app.kubernetes.io/component=operator`
-(`admin-from-operator`).
+`NS_MIGRATION_MULTITENANT_URL=http://api:1337` and core's comparator. The cohort history load (core C6(3), ruled
+2026-12-01) runs as admin's child and writes as the migration login: `NS_MIGRATION_LOADER` is
+`node deploy/multitenant/load-as-migration.js`, which reads its target from `ns_migration_pg` in the process (no
+connection string is rendered) and its namespaces from core's layout (admin carries `NS_STORAGE_KEYS_NAMESPACE`).
+Bootstrap grants the migration login only the restore-mode inserts the load needs (`migration.js` `loadGrants`). Archives
+go to a 1 GiB disk-backed scratch volume at `/run/ns-migration-out`. Each cohort tenant's root secret (`<id>`) and legacy
+environment (`<id>.json`) come from the optional Secret `ns-migration-cohort`, mounted at `/run/ns-migration-cohort`,
+which the operator creates; the kubelet fills an optional Secret volume created after the Pod starts on its next sync. The
+legacy adapter stays the operator's command and is not rendered, as on Compose. `move.js` reaches admin from a pod labelled
+`app.kubernetes.io/component=operator` (`admin-from-operator`).
 
 For tenant-admin, Recreate and one replica express rollout intent. They do not prove old-backend termination for a
 manual Pod delete, partition or restore. Qualification must observe the actual old process/backend
