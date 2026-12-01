@@ -30,8 +30,7 @@ async function prepare(config,tenant,env=process.env){
    const component=require('../../lib/secrets/component').createSecrets({...persistence,providerFor:async t=>{need(t===tenant);return provider;},authorize:async(actor,action)=>actor.tenant===tenant&&actor.principal==='compose-operator'&&actor.consumer==='local-auth-maintenance'&&action.operation==='decrypt'&&action.id===reference});
    root=await component.decrypt({tenant,principal:'compose-operator',consumer:'local-auth-maintenance'},{tenant,id:reference});
   }catch(error){if(Buffer.isBuffer(root))root.fill(0);throw error;}finally{try{await persistence.close();}catch(error){if(Buffer.isBuffer(root))root.fill(0);throw error;}}
-  const selection=validated.nativeSelection?operator.selectionOptions(validated):{};
-  controller=require('../../lib/tenant-lifecycle/maintenance-window').create({namespace:config.control.namespace,locks,pool,drainTimeoutMs:config.drainTimeoutMs,...selection});
+  controller=require('../../lib/tenant-lifecycle/maintenance-window').create({namespace:config.control.namespace,locks,pool,drainTimeoutMs:config.drainTimeoutMs});
    const work=require('../../lib/secrets/prepare-local-auth').withMaintenance({controller,namespace:legacy,readRoot:async value=>{need(value.tenant===tenant&&value.id===reference&&Buffer.isBuffer(root));return root;}});
    const artifactDigest=crypto.createHash('sha256').update(JSON.stringify(['local-auth-preparation-v2',tenant,reference])).digest('hex');
    return await work(tenant,{artifactDigest});

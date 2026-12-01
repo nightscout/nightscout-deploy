@@ -108,7 +108,7 @@ async function registeredLock(config, tenant, query) {
   if (rows.length !== 1) throw fail('COMPOSE_OPERATOR_TENANT_REFUSED');
   const authority = await query(`SELECT active FROM ${control}.tenant_lifecycle_restore_authority
     WHERE tenant_id=$1 AND role_oid=CURRENT_USER::regrole::oid`, [tenant]);
-  if (require('../../lib/tenant-lifecycle/restore-authority').refused(authority.rows, config.nativeSelection !== undefined)) throw fail('COMPOSE_OPERATOR_TENANT_REFUSED');
+  if (require('../../lib/tenant-lifecycle/restore-authority').refused(authority.rows)) throw fail('COMPOSE_OPERATOR_TENANT_REFUSED');
   return { tenant, key: rows[0].key };
 }
 
@@ -155,9 +155,6 @@ function operationPlacement(env = process.env) {
   if(env.MULTITENANT_REALTIME_PLACEMENT!==undefined)throw fail('COMPOSE_LEGACY_PLACEMENT_RETIRED');
   return null;
 }
-function selectionOptions (config) {
-  return config.nativeSelection ? { nativeSelection: config.nativeSelection } : {};
-}
 
 function exportTenant (lifecycle, connection, config, tenant, sourceCommit) {
   const snapshot = config.version === 3 ? { ...connection, snapshotTransaction: body => connection.snapshotTransaction(async () => {
@@ -176,7 +173,7 @@ async function restore (config, artifact, env = process.env, hooks = {}) {
     statement_timeout: 10000, options: '-c search_path=pg_catalog' });
   try {
     const controller = require('../../lib/tenant-lifecycle/maintenance-window').create({ namespace: config.control.namespace,
-      locks: await targetLocks(config, tenant, pool), pool, drainTimeoutMs: config.drainTimeoutMs, ...selectionOptions(config) });
+      locks: await targetLocks(config, tenant, pool), pool, drainTimeoutMs: config.drainTimeoutMs });
     let committed = false;
     const result = await controller.withRestore(tenant, { artifactDigest: artifact.digest }, async ({ connection, maintenanceClaim }) => {
       // The lifecycle control namespace holds the key-retention ledger (BF-230).
@@ -207,7 +204,7 @@ async function recover (config, command, tenant, claimId, env = process.env) {
 }
 function recoveryController (config, pool, locks = config.control.locks) {
   return require('../../lib/tenant-lifecycle/restore-resume').create({ namespace: config.control.namespace, locks, pool,
-    statementTimeoutMs: 10000, lockWaitMs: 2000, ...selectionOptions(config) });
+    statementTimeoutMs: 10000, lockWaitMs: 2000 });
 }
 
 function argumentsFor (args) {
@@ -251,4 +248,4 @@ if (require.main === module) main().then(result => process.stdout.write(JSON.str
     recovery: 'Inspect persisted operation state. Do not automatically replay or reopen the tenant.' }) + '\n');
   process.exitCode = 1;
 });
-module.exports = { targetLocks, selectionOptions, validateConfig, loadConfig, loadDemoConfig, lifecycleFor, tenantFor, capture, exportTimeoutMs, restore, recover, recoveryController, argumentsFor, main };
+module.exports = { targetLocks, validateConfig, loadConfig, loadDemoConfig, lifecycleFor, tenantFor, capture, exportTimeoutMs, restore, recover, recoveryController, argumentsFor, main };

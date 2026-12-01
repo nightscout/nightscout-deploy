@@ -12,7 +12,6 @@ Kubernetes, single-tenant targets, an operator CLI and conformance kits. Home:
 |---|---|---|
 | Compose binding | [`bindings/compose/`](bindings/compose/) | one host: API, realtime, evaluator, tenant-admin, web pages, nginx, PostgreSQL and TLS-enabled Vault, with synthetic tenants and generated credentials |
 | Vault Agent overlay | [`bindings/compose/vault-agent/`](bindings/compose/vault-agent/) | a Vault Agent sidecar logs in and renews the token the application reads for Transit calls |
-| Ownership-operations overlay | [`bindings/compose/ownership-admin/`](bindings/compose/ownership-admin/) | the `admin` service and the `ownership_operator` database identity with its grants |
 
 The Compose tree came from core's `deploy/multitenant` and lives here now; core keeps only the
 modules its tests load. It builds from a core checkout, so it runs overlaid on core at the recorded
@@ -50,8 +49,8 @@ it). From [`bindings/compose/vault-agent/`](bindings/compose/vault-agent/):
 ```
 
 The overlay's README has the full steps (prepare, build, token lifetime variables), the credential
-locations and the measured results. The ownership-operations overlay runs the same way with
-`ownership-admin.sh`; the pinned commit has the `admin` role it needs.
+locations and the measured results. The base tree runs the `admin` role, including ownership
+operations on the `ownership_operator` identity.
 
 ## Not started
 
