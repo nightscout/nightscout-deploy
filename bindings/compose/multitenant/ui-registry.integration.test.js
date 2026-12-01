@@ -59,8 +59,6 @@ test('UI_REGISTRY_NATIVE: new exact aliases render while running; private/unknow
     const asset=await request(app).get('/bundle/js/bundle.app.js').set('Host','b.example.test').expect(200);assert.equal(asset.headers['access-control-allow-origin'],undefined);
     await request(app).post('/').set('Host','b.example.test').expect(405);
     await admin.query('UPDATE ui_registry.tenant_registry SET state=\'removed\' WHERE tenant_id=$1',[A]);await reader.poll();await request(app).get('/').set('Host','a.example.test').expect(421);await request(app).get('/').set('Host','b.example.test').expect(200);
-    await admin.query('GRANT USAGE ON SCHEMA clinical TO ui_registry_login;GRANT SELECT(payload) ON clinical.synthetic_private TO ui_registry_login');
-    await assert.rejects(uiRegistry.open({config,source,root:core}),error=>error.code==='UI_REGISTRY_AUTHORITY_UNSAFE');await admin.query('REVOKE SELECT(payload) ON clinical.synthetic_private FROM ui_registry_login');
     await admin.query('ALTER FUNCTION ui_registry.tenant_registry_lookup(text,text) OWNER TO postgres');
     await assert.rejects(uiRegistry.open({config,source,root:core}),error=>error.code==='TENANT_REGISTRY_UNAVAILABLE');await admin.query('ALTER FUNCTION ui_registry.tenant_registry_lookup(text,text) OWNER TO ui_registry_owner');
     await reader.close();reader=null;

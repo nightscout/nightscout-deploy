@@ -212,6 +212,11 @@ async function migrate(admin,pg,l,catalogues,fresh,{migrationStatementTimeoutMs:
     if(fresh)await admin.query('ALTER SCHEMA '+q(namespace)+' OWNER TO '+q(l.owner));
   }
   for(const sql of plan.grants(l,{nativeSelection:plan.nativeSelection(l.prefix)}))await admin.query(sql);
+  // Once per deployment (core C6(1)): forced row-level security on every catalogue table, and no
+  // SECURITY DEFINER function a login can execute under an owner that bypasses it. Serving roles
+  // check only their login and ledgers at start.
+  await require('../../lib/migrations/deployment-verification').verify(admin,{storageKeysNamespace:storageKeys,
+    catalogues:ordered.map(([kind,catalogue])=>({namespace:l.namespaces[kind],catalogue}))});
 }
 // Failure report: the stable code first (unchanged contract), then the underlying message and the
 // top stack frames so an uncoded refusal (for example a core config loader's size limit) is
