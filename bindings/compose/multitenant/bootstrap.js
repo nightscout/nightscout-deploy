@@ -202,9 +202,11 @@ async function migrate(admin,pg,l,catalogues,fresh,{migrationStatementTimeoutMs:
     // preserves exact argument signatures.
     const functions=await admin.query('SELECT p.oid::regprocedure::text AS signature FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=$1 AND pg_get_userbyid(p.proowner)=current_user',[namespace]);
     for(const row of functions.rows)await admin.query('ALTER FUNCTION '+row.signature+' OWNER TO '+q(l.owner));
+    // Security-invoker views (the lean entries/treatments views and the sealed device-status view)
+    // and their backing heaps use the same catalogue owner; core's restore readiness checks it.
+    const views=await admin.query('SELECT viewname FROM pg_catalog.pg_views WHERE schemaname=$1 AND viewowner=current_user',[namespace]);
+    for(const row of views.rows)await admin.query('ALTER VIEW '+q(namespace)+'.'+q(row.viewname)+' OWNER TO '+q(l.owner));
     if(lean.has(kind)){
-      // The security-invoker view and its backing heap use the same catalogue owner.
-      await admin.query('ALTER VIEW '+q(namespace)+'.'+q(kind)+' OWNER TO '+q(l.owner));
       // The serving grants below name the lean helpers explicitly. Unrelated
       // login roles must not inherit their default PUBLIC execute privilege.
       await admin.query('REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA '+q(namespace)+' FROM PUBLIC');
