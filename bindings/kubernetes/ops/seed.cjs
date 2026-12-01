@@ -12,6 +12,8 @@ function main (env = process.env) {
   seed(credentials);
   // vcpool (opt-in): its two logins and Vault token id, before render writes its role document.
   if (env.NS_VCPOOL === '1') require(path.join(binding, 'vcpool')).seed(credentials);
+  // The device-status seal job's two logins (always): ns-credentials-seal for provisioning, ns-config-seal for the CronJob.
+  require(path.join(binding, 'seal')).seed(credentials);
   const render = require(path.join(app, 'deploy/multitenant/render'));
   return render.render(render.input({ ...env, NS_CREDENTIALS_DIR: credentials, NS_RENDER_OUTPUT: output, NS_API_VAULT_TOKEN_FILE: '/run/ns-vault/token' }));
 }

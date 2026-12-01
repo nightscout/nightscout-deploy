@@ -48,12 +48,20 @@ NOREPLICATION. They do not own application objects and cannot create schemas.
 The source-generated SQL in `config.js` is the exact grant plan; no runtime role
 inherits the object owner or bootstrap administrator.
 
+One exception is named, not general: the device-status seal job's two logins (`seal.js`, core C6(3) "device-status
+seal job"). The seal owner (`<prefix>_seal_owner`) is a LOGIN member of the table-owner role with `BYPASSRLS`, used only
+for the device-status day-partition DDL; the seal operator (`<prefix>_seal_operator`) is an ordinary tenant-bound login.
+Neither is a layout role; no serving role and not the migration login is a member of the owner role; and only the seal
+service (Compose) or CronJob (Kubernetes) holds either credential. `seal.integration.test.js` pins both.
+
 | Credential | Mounted in | Capability |
 |---|---|---|
 | Bootstrap PostgreSQL administrator | bootstrap only | Explicit fresh schema/role/migration preparation; never runtime serving |
 | Vault root/unseal material | bootstrap only | Demo initialization/unseal, scoped key/policy/token creation |
 | API data | API | Supported clinical mutations; current authority reads; required secrets persistence |
 | Readiness | API | Selected migration ledger reads; no application mutation |
+| Seal owner | devicestatus-seal only | Member of the table-owner role (all of its tables, as owner); `BYPASSRLS`; day-partition DDL and its reads; nothing else |
+| Seal operator | devicestatus-seal only | Device-status serving grants and a tenant's lifecycle window read (generation fence); folds sealed days |
 | Alarm state | API | Narrow suppression writes/current authority reads and notification-state reads |
 | Realtime reader | realtime | Clinical/clock reads and its own checkpoint-column updates |
 | Evaluator reader | evaluator | Clinical/clock reads and its own checkpoint-column updates |

@@ -125,6 +125,7 @@ async function bootstrap(options) {
       // vcpool identities: created here too, so a restored fixture can enable the role.
       await require('./vcpool').ensure({admin,l,credentials:options.credentials,request,rootToken:initialization.root_token});
       await require('./migration').ensure({admin,pg,l,credentials:options.credentials,options});
+      await require('./seal').ensure({admin,l,credentials:options.credentials});
     }finally{await admin.end();}
     const seededFrom=complete.seededFrom||complete.sourceCommit;
     if(complete.sourceCommit!==sourceCommit||complete.deployCommit!==deployCommit){
@@ -173,9 +174,10 @@ async function bootstrap(options) {
     const result=await require('./registry-bootstrap').finish({request,rootToken:initialization.root_token,layout:l,tokens:seeded.vault,admin});
     const vcpool=await require('./vcpool').ensure({admin,l,credentials:options.credentials,request,rootToken:initialization.root_token});
     const migration=await require('./migration').ensure({admin,pg,l,credentials:options.credentials,options});
+    const seal=await require('./seal').ensure({admin,l,credentials:options.credentials});
     writePrivate(path.join(privateDirectory,'layout.json'),l);
     writePrivate(completeFile,{version:2,sourceCommit,deployCommit,registryMode:true,inputTransport:'writer-driven',evaluatorWorkers:evaluatorWorkers?.workers});
-    return {...result,...(vcpool.vcpool==='ready'?{vcpool:'ready'}:{}),...(migration.migration==='ready'?{migration:'ready'}:{}),sourceCommit};
+    return {...result,...(vcpool.vcpool==='ready'?{vcpool:'ready'}:{}),...(migration.migration==='ready'?{migration:'ready'}:{}),...(seal.seal==='ready'?{seal:'ready'}:{}),sourceCommit};
   }finally{await admin.end();}
 }
 // Creates (fresh) or brings forward (existing) every catalogue schema, then applies the grants.
@@ -234,4 +236,4 @@ function report(error){
   return out;
 }
 if(require.main===module){Promise.resolve().then(()=>{if(process.argv.length>2)throw fail('BOOTSTRAP_USAGE');return bootstrap(input());}).then(result=>process.stdout.write(JSON.stringify(result)+'\n')).catch(error=>{process.stderr.write(JSON.stringify(report(error))+'\n');process.exitCode=1;});}
-module.exports={input,migrationTimeout,writePrivate,bootstrap,redact,report,restoreCheck,nologinSQL};
+module.exports={input,migrationTimeout,writePrivate,bootstrap,migrate,loginSQL,redact,report,restoreCheck,nologinSQL};
