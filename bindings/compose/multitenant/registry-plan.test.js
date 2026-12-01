@@ -129,6 +129,17 @@ test('trusted workers receive ordinary cross-tenant metadata SELECT; public role
   }
 });
 
+test('restore authority: only the admin provisioning login writes it, with SELECT, INSERT, UPDATE(active) and its own three policies (core C6(3) admin, C6(5))', () => {
+  const { layout } = generated(), table = '"' + layout.namespaces.control + '".tenant_lifecycle_restore_authority';
+  const touching = plan.grants(layout, { nativeSelection: plan.nativeSelection(layout.prefix) }).filter(sql => sql.includes('tenant_lifecycle_restore_authority'));
+  const writes = touching.filter(sql => /^GRANT .*\b(INSERT|UPDATE|DELETE|TRUNCATE|ALL)\b/.test(sql));
+  assert.deepEqual(writes, ['GRANT SELECT, INSERT, UPDATE (active) ON ' + table + ' TO "' + layout.roles.provisioner + '"']);
+  const policies = touching.filter(sql => sql.startsWith('CREATE POLICY'));
+  assert.equal(policies.length, 3);
+  for (const sql of policies) assert.ok(sql.startsWith('CREATE POLICY tenant_restore_authority_admin_') && sql.includes(' TO "' + layout.roles.provisioner + '" '), sql);
+  assert.equal(touching.some(sql => /^(CREATE|ALTER) POLICY/.test(sql) && !sql.includes(layout.roles.provisioner)), false);
+});
+
 test('ordinary deployment delegates its SQL and provisioning namespace composition to the product', () => {
   const shared = require('../../lib/server/ordinary-deployment-grants');
   assert.equal(plan.grants, shared.grants);

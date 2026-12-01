@@ -79,8 +79,9 @@ service (Compose) or CronJob (Kubernetes) holds either credential. `seal.integra
 Each lower identity receives only lifecycle window/operation/ledger reads, so all
 actual database handles can participate in the maintenance protocol. Lifetime
 credentials are independent of those lower handles and cannot mutate application
-data. The maintenance operator has active restore authority for tenant A only;
-its SQL privilege does not confer tenant B restore authority.
+data. The maintenance operator's restore authority is per deployment: it is
+admitted for every tenant except one whose authority for that role the admin API
+has revoked (`PUT /v1/tenants/{id}/restore-authority/{role}`, core C6(5)).
 
 The object owner is NOLOGIN and owns each schema, table and trigger function.
 Ordered collections use tenant-local forced-RLS counter rows, column-level INSERT

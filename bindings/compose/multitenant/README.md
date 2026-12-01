@@ -49,8 +49,7 @@ From a clean overlay for the target commits, run
 Select the target image with `NS_DEMO_IMAGE` and run `./demo.sh up`. Bootstrap unseals Vault,
 applies ordinary outstanding migrations and role grants; health checks govern startup. Use the
 same compatible PostgreSQL and Vault storage versions. The restored DATA credentials are in
-`primer/tenants.json` inside the new state directory. Commission restore authority only for
-the explicit recovery drill or `./demo.sh demo`.
+`primer/tenants.json` inside the new state directory.
 
 Overlaid on a core checkout by nightscout-deploy's `tools/compose-overlay.sh`,
 this directory carries a marker (`.overlay.json`) naming the nightscout-deploy
@@ -74,7 +73,12 @@ The primer has no PostgreSQL or Vault credential. Restore authority is per deplo
 per operator role (core C6(5)): the restore operator and the migration login are admitted to a
 tenant's restore window unless that tenant has an inactive `tenant_lifecycle_restore_authority`
 row for the role, which is a revocation. No step grants authority per tenant, and no serving
-identity can modify that relation. The admin service composes
+identity can modify that relation. The admin service revokes or restores one tenant's authority
+for one operator role (`PUT /v1/tenants/{id}/restore-authority/{role}` on the admin listener,
+body `{"active": false}` or `{"active": true}`; `{role}` is the operator's PostgreSQL role name,
+for example `<prefix>_operator` or `<prefix>_migration`). Its provisioning login holds only
+SELECT, INSERT and UPDATE(`active`) on that relation, under policies that name it alone; the
+grant is part of the role grants bootstrap applies. The admin service composes
 ownership operations and durable connector-source configuration on separate
 database identities. Connector definitions contain secret references, never
 plaintext endpoint credentials. The private operator resolves a requested tenant’s current lock key from PostgreSQL. The registry-backed operator format refuses export, restore and recovery for a tenant whose authority for that role is revoked. The two-tenant lab demonstration selects its synthetic clients independently.
