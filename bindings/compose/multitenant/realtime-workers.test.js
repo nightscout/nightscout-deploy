@@ -27,3 +27,17 @@ test('ordinary static rendering binds the canonical edge and stable restart iden
   assert.match(text,/NS_REALTIME_STATIC_ROUTE_MAP/);
   assert.doesNotMatch(text,/NS_REALTIME_SHARDS|MULTITENANT_REALTIME_PLACEMENT|run\/ns-placement/);
 });
+test('socket-edge routes each slice to exactly the one container that owns it (L-RTK6 misroute)',()=>{
+  // The names a container answers to on the backend network: its service name,
+  // its hostname and its network aliases (writer-driven.js sets the last two).
+  const k=6, shape=workers.initial({workers:k});
+  const overlay=JSON.parse(require('./writer-driven').compose(1,null,{workers:k})).services;
+  const names=service=>new Set([service,overlay[service]?.hostname,...(overlay[service]?.networks?.backend?.aliases||[])].filter(Boolean));
+  const routes=JSON.parse(JSON.parse(/NS_REALTIME_STATIC_ROUTE_MAP: (.*)/.exec(workers.compose({workers:k},'compose.yaml'))[1]));
+  assert.equal(routes.upstreams.length,k);
+  for(const [index,origin] of routes.upstreams.entries()){
+    const host=new URL(origin).hostname;
+    const answering=workers.services({workers:k}).filter(service=>service!=='socket-edge'&&names(service).has(host));
+    assert.deepEqual(answering,[shape.realtime[index].service],'upstream '+index+' ('+host+') must resolve to slice '+index+' only');
+  }
+});

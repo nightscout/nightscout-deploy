@@ -13,19 +13,25 @@ function count(value) {
   return value;
 }
 
-function workers(role, k, port) {
+// A routed origin must name one container. Service names are ordinal + 1
+// (`realtime`, `realtime-2`, ...) while each container's hostname is its
+// ordinal (writer-driven.js: `realtime-0`, `realtime-1`, ...), so `realtime-2`
+// resolves to two containers (L-RTK6, measured). Realtime upstreams use the
+// ordinal peer alias `realtime-<i>.realtime-peers` (writer-driven.js), the
+// Kubernetes Pod DNS name's shape.
+function workers(role, k, port, peers) {
   return Array.from({length: k}, (_, ordinal) => {
     const service = ordinal === 0 ? role : role + '-' + (ordinal + 1);
     const id = role + '-' + (ordinal + 1);
     return { count: k, ordinal, service, id, socketPath: '/run/ns-ipc/' + id + '.sock',
-      origin: 'http://' + service + ':' + port + '/' };
+      origin: 'http://' + (peers ? role + '-' + ordinal + '.' + peers : service) + ':' + port + '/' };
   });
 }
 
 function plan(k, apiReplicas) {
   count(k);
   const n = replicas.count({ NS_API_REPLICAS: String(apiReplicas) });
-  const realtime = workers('realtime', k, 1339), evaluator = workers('evaluator', k, 19913);
+  const realtime = workers('realtime', k, 1339, 'realtime-peers'), evaluator = workers('evaluator', k, 19913);
   const peers = JSON.stringify(realtime.map(worker => ({socket: worker.socketPath})));
   const applicationEnvironment = Object.fromEntries([
     ...realtime.map(worker => [worker.service, {NS_SLICE_ORDINAL: String(worker.ordinal), NS_SLICE_COUNT: String(k)}]),
