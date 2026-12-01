@@ -362,7 +362,7 @@ function checks (all, inventory, composeDir, envMain) {
     if((spec.initContainers||[]).map(c=>c.name).join(',')!=='wait-stores,bootstrap'||spec.containers.map(c=>c.name).join(',')!=='vault-kubernetes-auth')
       fail('provision must run the registry bootstrap followed by Kubernetes auth');
     if((spec.volumes||[]).some(v=>v.name==='ownership-grants'))fail('C2 already owns admin grants; historical overlay is refused');
-    const credentialMounts=['postgres-password','credentials-postgres','credentials-vault'];
+    const credentialMounts=['postgres-password','credentials-postgres','credentials-vault','credentials-seal'];
     if (containersOf(spec).filter(c => c.volumeMounts.some(v => credentialMounts.includes(v.name))).map(c => c.name).join() !== 'bootstrap')
       fail('only the SQL bootstrap container may mount the setup credentials');
     for (const w of workloads) {
@@ -392,6 +392,42 @@ function checks (all, inventory, composeDir, envMain) {
       const container=spec.containers.find(c=>c.name===role);
       if(!container.volumeMounts.some(v=>v.name==='secret-'+role&&v.mountPath==='/run/ns-config'&&v.readOnly))fail(role+' needs its projected Secret');
     }
+  });
+
+  // C1(3), C6(3) (device-status seal job, ruled 2026-12-01): an hourly CronJob at a minute offset that is not :00 or a multiple
+  // of 5, one run at a time, with deadlines, running core's command with the lifecycle namespace; its two dedicated logins reach it
+  // by Secret reference and no other workload references or mounts them.
+  run('seal-job', fail => {
+    const jobs = all.filter(m => m.kind === 'CronJob');
+    if (jobs.length !== 1 || jobs[0].metadata.name !== 'devicestatus-seal') return fail('exactly one CronJob, devicestatus-seal, expected; found ' + jobs.map(j => j.metadata.name).join(',') + '.');
+    const job = jobs[0], spec = job.spec, pod = spec.jobTemplate.spec.template.spec, container = pod.containers[0];
+    const [minute, ...rest] = String(spec.schedule).split(' ');
+    if (rest.join(' ') !== '* * * *' || !/^[0-9]+$/.test(minute) || Number(minute) > 59 || Number(minute) === 0 || Number(minute) % 5 === 0) fail('schedule must be hourly at a minute that is neither 0 nor a multiple of 5: ' + spec.schedule);
+    if (spec.concurrencyPolicy !== 'Forbid') fail('concurrencyPolicy must be Forbid');
+    if (!Number.isSafeInteger(spec.startingDeadlineSeconds) || spec.startingDeadlineSeconds < 1 || spec.startingDeadlineSeconds >= 3600) fail('startingDeadlineSeconds must be set and below the hourly period');
+    const active = spec.jobTemplate.spec.activeDeadlineSeconds;
+    if (!Number.isSafeInteger(active) || active < 1 || active >= 3600) fail('activeDeadlineSeconds must be set and below the hourly period');
+    if (spec.jobTemplate.spec.backoffLimit !== 0 || pod.restartPolicy !== 'Never') fail('a failed run is not retried inside the hour');
+    if (pod.containers.length !== 1 || (pod.initContainers || []).length) fail('one container');
+    if (JSON.stringify(container.command) !== JSON.stringify(['node', 'scripts/seal-devicestatus.js', 'nsdemo_devicestatus', 'nsdemo_control'])) fail('command must be node scripts/seal-devicestatus.js <devicestatus namespace> <lifecycle namespace>');
+    const refs = Object.fromEntries((container.env || []).map(e => [e.name, e.valueFrom?.secretKeyRef]));
+    for (const [name, key] of [['NS_DEVICESTATUS_SEAL_URI', 'ns_devicestatus_seal_uri'], ['NS_DEVICESTATUS_SEAL_OWNER_URI', 'ns_devicestatus_seal_owner_uri']]) {
+      if (refs[name]?.name !== 'ns-config-seal' || refs[name]?.key !== key) fail(name + ' must come from Secret ns-config-seal key ' + key);
+    }
+    if ((container.env || []).length !== 2 || (container.envFrom || []).length) fail('the seal job takes exactly its two connection strings');
+    if ((pod.volumes || []).some(v => v.secret)) fail('the seal job mounts no Secret volume');
+    for (const w of workloads) {
+      if (w === job) continue;
+      const p = podSpec(w);
+      for (const v of p.volumes || []) if (v.secret?.secretName === 'ns-config-seal') fail(id(w) + ' mounts ns-config-seal');
+      for (const c of containersOf(p)) for (const e of c.env || []) if (e.valueFrom?.secretKeyRef?.name === 'ns-config-seal') fail(id(w) + ' container ' + c.name + ' references ns-config-seal');
+      if (w.metadata.name !== 'provision' && (p.volumes || []).some(v => v.secret?.secretName === 'ns-credentials-seal')) fail(id(w) + ' mounts ns-credentials-seal');
+    }
+    const provision = podSpec(workloads.find(w => w.metadata.name === 'provision'));
+    const mounts = containersOf(provision).filter(c => (c.volumeMounts || []).some(v => v.name === 'credentials-seal')).map(c => c.name);
+    if (mounts.join() !== 'bootstrap' || provision.volumes.find(v => v.name === 'credentials-seal')?.secret?.secretName !== 'ns-credentials-seal') fail('only the bootstrap container mounts ns-credentials-seal');
+    const sql = all.find(m => m.kind === 'NetworkPolicy' && m.metadata.name === 'postgres-from-app');
+    if (!sql.spec.ingress.flatMap(rule => rule.from.map(peer => peer.podSelector?.matchLabels?.['app.kubernetes.io/component'])).includes('devicestatus-seal')) fail('the seal job needs PostgreSQL ingress');
   });
 
   return results;

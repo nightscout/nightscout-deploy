@@ -24,6 +24,11 @@
     "memory": "96Mi",
     "ephemeral-storage": "16Mi"
   },
+  "devicestatus-seal": {
+    "cpu": "100m",
+    "memory": "128Mi",
+    "ephemeral-storage": "16Mi"
+  },
   "evaluator": {
     "cpu": "364m",
     "memory": "224Mi",

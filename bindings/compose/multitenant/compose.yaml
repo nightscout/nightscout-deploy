@@ -164,6 +164,21 @@ services:
       - ${NS_DEMO_STATE}/admin:/run/ns-config:ro
       - ${NS_DEMO_STATE}/tls/ca.crt:/run/ns-ca/ca.crt:ro
 
+  # The device-status seal job (core C1(3), C6(3)): one looping service, hourly at minute 17 UTC, running core's
+  # scripts/seal-devicestatus.js with its own two logins (seal.js; rendered to ${NS_DEMO_STATE}/seal, mounted nowhere
+  # else). A failed run, or a missing partition for tomorrow, is a nonzero exit in its log line and never changes
+  # serving readiness. Unseeded (a fixture from before the seal logins), it logs that and exits 0.
+  devicestatus-seal:
+    <<: *app
+    command: [node, deploy/multitenant/seal-loop.js]
+    restart: ${NS_COMPOSE_RESTART:-on-failure}
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+    volumes:
+      - ${NS_DEMO_STATE}/seal:/run/ns-config:ro
+      - ${NS_DEMO_STATE}/tls/ca.crt:/run/ns-ca/ca.crt:ro
+
   primer:
     <<: *app
     profiles: [ops]

@@ -12,6 +12,10 @@
 # (vcpool.enabled) set NS_VCPOOL=1: it adds ns-credentials-vcpool (mounted only by the provision Job)
 # and ns-config-vcpool.
 #
+# Every seed also creates the device-status seal job's two logins (decision C6(3), device-status seal job):
+# ns-credentials-seal (the two passwords; mounted only by the provision Job) and ns-config-seal (the two connection
+# strings; referenced only by the devicestatus-seal CronJob).
+#
 # Creates ns-postgres-password, ns-vault-tls, ns-ca (CA signing key discarded),
 # ns-credentials-postgres and ns-credentials-vault (one PostgreSQL password per deployment role
 # and the Vault token ids; mounted only by the provision Job), ns-config-<role> (each role's
@@ -87,6 +91,8 @@ for role in api realtime evaluator tenant-admin ui admin primer; do
   mapfile -t args < <(from_dir "$docs/$role")
   secret "ns-config-$role" "${args[@]}"
 done
+mapfile -t args < <(from_dir "$work/seed/credentials/seal"); secret ns-credentials-seal "${args[@]}"
+mapfile -t args < <(from_dir "$docs/seal"); secret ns-config-seal "${args[@]}"
 if [ -n "${NS_VCPOOL:-}" ]; then
   mapfile -t args < <(from_dir "$work/seed/credentials/vcpool"); secret ns-credentials-vcpool "${args[@]}"
   mapfile -t args < <(from_dir "$docs/vcpool"); secret ns-config-vcpool "${args[@]}"

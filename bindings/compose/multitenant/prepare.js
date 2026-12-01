@@ -59,6 +59,8 @@ function prepare (args) {
   require('./credentials').seed(path.join(state, 'credentials'));
   // The legacy move controller's login is always seeded; the vcpool role's only with NS_VCPOOL=1.
   require('./migration').seed(path.join(state, 'credentials'));
+  // The device-status seal job's two logins (seal.js), always seeded.
+  require('./seal').seed(path.join(state, 'credentials'));
   if (process.env.NS_VCPOOL === '1') require('./vcpool').seed(path.join(state, 'credentials'));
   const tls = path.join(state, 'tls');
   const openssl = args => execFileSync('openssl', args, {cwd: tls, stdio: ['ignore', 'ignore', 'pipe']});

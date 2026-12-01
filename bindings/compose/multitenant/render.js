@@ -86,6 +86,8 @@ function render ({ output, credentials, postgres, useAgent, sourceCommit }) {
   // vcpool (off unless seeded with NS_VCPOOL=1): its own role document, nothing otherwise.
   const vcpool = require('./vcpool').render({ output, credentials, l, postgres, write });
   require('./migration').render({ output, credentials, l, postgres, write });
+  // The device-status seal job's own document (seal.js): two logins, read by no other role.
+  require('./seal').render({ output, credentials, l, postgres, write });
   return { state: 'credentials-rendered', roles: Object.values(services).flat().length + (vcpool ? 1 : 0) };
 }
 

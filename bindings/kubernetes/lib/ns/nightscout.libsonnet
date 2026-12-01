@@ -134,7 +134,7 @@
         requests: { cpu: '25m', memory: '32Mi', 'ephemeral-storage': '16Mi' },
         limits: { cpu: '500m', memory: '256Mi', 'ephemeral-storage': '128Mi' },
       }
-      for name in ['install-config', 'vault-agent', 'wait-stores', 'bootstrap', 'vault-kubernetes-auth', 'primer', 'api', 'realtime', 'evaluator', 'tenant-admin', 'admin', 'ui', 'postgres', 'nginx', 'vault', 'prometheus', 'postgres-exporter', 'vcpool', 'connector-entry']
+      for name in ['install-config', 'vault-agent', 'wait-stores', 'bootstrap', 'vault-kubernetes-auth', 'primer', 'api', 'realtime', 'evaluator', 'tenant-admin', 'admin', 'ui', 'postgres', 'nginx', 'vault', 'prometheus', 'postgres-exporter', 'vcpool', 'connector-entry', 'devicestatus-seal']
     },
     storage: { mode: 'dynamic', postgres: '1Gi', vault: '256Mi', provisionState: '64Mi', primerResults: '64Mi', claims: {} },
   },
@@ -926,9 +926,10 @@
       else if std.objectHas(v, 'apiVersion') && std.objectHas(v, 'kind') then
         local base = if v.kind == 'StatefulSet' && c.storage.mode != 'dynamic' then v + { spec: { [k]: v.spec[k] for k in std.objectFields(v.spec) if k != 'volumeClaimTemplates' } } else v;
         base + { metadata+: { labels+: ownership, annotations+: identity } } +
-        (if std.member(['Deployment', 'StatefulSet', 'Job'], v.kind) then
+        (if std.member(['Deployment', 'StatefulSet', 'Job', 'CronJob'], v.kind) then
           local name = v.metadata.name;
-          local spec = v.spec.template.spec;
+          // A CronJob's Pod template is its Job template's.
+          local spec = if v.kind == 'CronJob' then v.spec.jobTemplate.spec.template.spec else v.spec.template.spec;
           local resources(name) =
             local selected = c.resources[name];
             local authored = std.objectHas(overrides, 'resources') && std.objectHas(overrides.resources, name) && std.objectHas(overrides.resources[name], 'limits');
@@ -941,7 +942,7 @@
           local containers(key) = [x + { resources: resources(x.name) } for x in spec[key]];
           local placement = if name == 'postgres' && c.postgresNode != null then $.postgresPlacement(c)
             else c.placement + (if std.objectHas(c.placementByWorkload, name) then c.placementByWorkload[name] else {});
-          { spec+: {
+          local templatePatch = { spec+: {
             template+: { metadata+: { labels+: ownership, annotations+: identity }, spec+: placement + {
               imagePullSecrets: c.imagePullSecrets,
               containers: containers('containers'),
@@ -954,11 +955,14 @@
                         else x for x in spec.volumes] +
                 (if c.storage.mode != 'dynamic' && std.member(['postgres','vault'],name) then [stateVolume(name,'data')] else []),
             } },
-          } }
+          } };
+          if v.kind == 'CronJob' then { spec+: { jobTemplate+: templatePatch } } else templatePatch
         else {})
       else { [k]: decorate(v[k]) for k in std.objectFields(v) if !(std.member(['state', 'results'], k) && std.objectHas(v,'job') && c.storage.mode != 'dynamic') };
     local resources = decorate(raw);
-    local workloads = [w for w in collect(resources) if std.member(['Deployment','StatefulSet','Job'], w.kind)];
+    // The budget counts a CronJob as the Job it creates (the Forbid policy keeps one Pod at a time).
+    local jobShaped(w) = if w.kind == 'CronJob' then w + { kind: 'Job', spec: w.spec.jobTemplate.spec } else w;
+    local workloads = [jobShaped(w) for w in collect(resources) if std.member(['Deployment','StatefulSet','Job','CronJob'], w.kind)];
     local rendered = resources + { budget: (import 'namespace-budget.libsonnet')(workloads, c.namespace, c.runId) };
     rendered + {
       inventory:: original.inventory + {
@@ -985,6 +989,7 @@
           'tenant-admin': ['ns_owner_writer_pg','ns_owner_reader_pg','ns_owner_credentials_pg','ns_owner_settings_pg','ns_lifetime_pg','vault-token'],
           admin: ['ns_provisioner_pg','ns_ownership_pg','ns_connector_sources_pg','ns_management_sessions_pg','vault-token'],
           ui: ['env.json','config.json'], primer: ['config.json'],
+          'devicestatus-seal': ['ns_devicestatus_seal_uri','ns_devicestatus_seal_owner_uri'],
         } + (if (import 'vcpool.libsonnet').enabled(c) then { vcpool: ['ns_vcpool_secrets_pg','ns_vcpool_activity_pg','ns_vcpool_definitions_pg','vcpool-token'] } else {}),
         [if (import 'vcpool.libsonnet').enabled(c) then 'vcpool']: (import 'vcpool.libsonnet').settings(c),
         ownership: { namespace: c.namespace, label: { 'nightscout.org/run-id': c.runId }, clusterScoped: [{ kind: 'ClusterRoleBinding', name: c.namespace + '-vault-tokenreview' }] },
@@ -998,21 +1003,25 @@
         [if c.postgresNode != null then 'postgresNode']: c.postgresNode,
         seed: { script: 'scripts/secrets.sh seed', environment: { [if c.slices.evaluator > 1 then 'NS_EVALUATOR_WORKERS']: std.toString(c.slices.evaluator), NS_INPUT_TRANSPORT: c.inputTransport,
                                                                  [if (import 'vcpool.libsonnet').enabled(c) then 'NS_VCPOOL']: '1' },
-          credentials: ['ns-credentials-postgres', 'ns-credentials-vault'] + (if (import 'vcpool.libsonnet').enabled(c) then ['ns-credentials-vcpool'] else []), mountedBy: ['provision'],
+          credentials: ['ns-credentials-postgres', 'ns-credentials-vault', 'ns-credentials-seal'] + (if (import 'vcpool.libsonnet').enabled(c) then ['ns-credentials-vcpool'] else []), mountedBy: ['provision'],
           // One object; a fixture restore re-creates it with the seed run's other Secrets.
           signing: { secret: 'ns-signing-secret', mountedBy: ['api', 'admin', 'tenant-admin'] } },
         results: { primer: { claim: if c.storage.mode == 'existing-claim' then std.get(c.storage.claims, 'primerResults', null) else if c.storage.mode == 'dynamic' then 'primer-results' else null, file: 'tenants.json' } },
         order: ['seed role Secrets', 'apply', 'run optional lab client; its private results stay on its claim', 'observe correctness', 'delete only owned namespace and tokenreview binding'],
         workloads: {
-          [v.metadata.name]: {
-            kind: v.kind, replicas: if v.kind == 'Job' then 1 else v.spec.replicas,
-            component: v.spec.template.metadata.labels['app.kubernetes.io/component'],
-            containers: [{ name: x.name, image: x.image, resources: x.resources, command: if std.objectHas(x,'command') then x.command else if std.objectHas(x,'args') then x.args else [],
-              init: !std.member([z.name for z in v.spec.template.spec.containers],x.name) } for x in
-                v.spec.template.spec.containers + (if std.objectHas(v.spec.template.spec,'initContainers') then v.spec.template.spec.initContainers else [])],
-            secrets: [x.secret.secretName for x in v.spec.template.spec.volumes if std.objectHas(x,'secret')],
-          }
-          for v in [v for v in collect(rendered) if std.member(['Deployment', 'StatefulSet', 'Job'], v.kind)]
+          [v.metadata.name]: (
+            local tpl = if v.kind == 'CronJob' then v.spec.jobTemplate.spec.template else v.spec.template;
+            {
+              kind: v.kind, replicas: if std.member(['Job', 'CronJob'], v.kind) then 1 else v.spec.replicas,
+              [if v.kind == 'CronJob' then 'schedule']: v.spec.schedule,
+              component: tpl.metadata.labels['app.kubernetes.io/component'],
+              containers: [{ name: x.name, image: x.image, resources: x.resources, command: if std.objectHas(x,'command') then x.command else if std.objectHas(x,'args') then x.args else [],
+                init: !std.member([z.name for z in tpl.spec.containers],x.name) } for x in
+                  tpl.spec.containers + (if std.objectHas(tpl.spec,'initContainers') then tpl.spec.initContainers else [])],
+              secrets: [x.secret.secretName for x in tpl.spec.volumes if std.objectHas(x,'secret')] +
+                       [e.valueFrom.secretKeyRef.name for x in tpl.spec.containers for e in std.get(x, 'env', []) if std.objectHas(e, 'valueFrom') && std.objectHas(e.valueFrom, 'secretKeyRef')],
+            })
+          for v in [v for v in collect(rendered) if std.member(['Deployment', 'StatefulSet', 'Job', 'CronJob'], v.kind)]
         },
       },
     },
