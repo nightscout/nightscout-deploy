@@ -43,7 +43,7 @@ postgres-restart|postgres-outage)
   started_before=$(started)
   if [ "$mode" = postgres-outage ]; then
     "$stack" compose stop postgres >/dev/null 2>&1
-    sleep "${NS_DRILL_OUTAGE_SECONDS:-12}"
+    sleep "${NS_DRILL_OUTAGE_SECONDS:-25}"
     step api-health-check-fails-while-database-is-down "$(health_exit api)" 1
     step realtime-health-check-fails-while-database-is-down "$(health_exit realtime)" 1
     step evaluator-health-check-fails-while-database-is-down "$(health_exit evaluator)" 1

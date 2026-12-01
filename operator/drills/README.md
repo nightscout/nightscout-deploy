@@ -40,7 +40,7 @@ backup directories hold synthetic data and the synthetic deployment's credential
 | `drill-operation-death.sh export\|ownership-admin-death\|ownership-lost-acknowledgement` | role death, lost acknowledgement | deployment healthy |
 | `drill-operation-death.sh provision-admin-death\|provision-lost-acknowledgement` | role death, lost acknowledgement | tenants admitted without root custody (stop condition 4) |
 | `drill-dependency-restart.sh api-death\|vault-restart\|postgres-restart` | host and dependency replacement | deployment healthy |
-| `drill-dependency-restart.sh postgres-outage` (`NS_DRILL_OUTAGE_SECONDS`, default 12) | host and dependency replacement | deployment healthy; needs a core that recovers in place |
+| `drill-dependency-restart.sh postgres-outage` (`NS_DRILL_OUTAGE_SECONDS`, default 25: a role withdraws after three consecutive failed datastore probes, about 10-15 s) | host and dependency replacement | deployment healthy; needs a core that recovers in place |
 | `drill-interrupted-bootstrap.sh source-change` | interrupted upgrade | deployment unchanged |
 | `drill-interrupted-bootstrap.sh interrupted` | interrupted upgrade | needs its own prepared, never bootstrapped deployment; ends recreated and bootstrapped |
 
