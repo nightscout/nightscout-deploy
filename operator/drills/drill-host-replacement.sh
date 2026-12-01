@@ -10,7 +10,7 @@ drill=host-replacement
 source "$(dirname "$0")/lib.sh"
 backup=${1:?new backup directory}; control=${3:-}
 [ "${2:-}" = "" ] || [ "${2:-}" = "--control" ] || { echo 'DRILL_USAGE' >&2; exit 64; }
-roles="nginx ui tenant-admin evaluator realtime api admin feed-reader"
+roles="nginx ui tenant-admin evaluator realtime api admin"
 fresh hr
 driver hr-seed seed hr >/dev/null
 before_history=$(driver hr-h1 history-digest hr)

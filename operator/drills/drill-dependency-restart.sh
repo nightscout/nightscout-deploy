@@ -14,8 +14,9 @@ port=$(sed -n 's/^NS_DEMO_PORT=//p' "$NS_DRILL_CORE/deploy/multitenant/.env")
 edge() { curl -s -o /dev/null -m 10 -w '%{http_code}' -H "Host: $1.example.test" "http://127.0.0.1:$port/api/v1/status.json" || true; }
 observe() { printf '{"drill":"%s","observe":"%s","value":"%s"}\n' "$drill" "$1" "$2"; }
 # The role's own health command, run now (the container health status lags it by interval x retries).
-health_exit() { docker exec "$(container "$1")" node deploy/multitenant/health.js "$1" >/dev/null 2>&1; echo $?; }
-started() { for role in api realtime evaluator tenant-admin admin feed-reader ui nginx; do docker inspect --format '{{.State.StartedAt}}' "$(container "$role")"; done | tr '\n' ' '; }
+# (the shipping healthcheck, `nightscout healthcheck --endpoint ready --socket <role socket>`; tenant-admin, api, realtime, evaluator)
+health_exit() { docker exec "$(container "$1")" node bin/nightscout.js healthcheck --endpoint ready --socket "/run/ns-ipc/$1.sock" >/dev/null 2>&1; echo $?; }
+started() { for role in api realtime evaluator tenant-admin admin ui nginx; do docker inspect --format '{{.State.StartedAt}}' "$(container "$role")"; done | tr '\n' ' '; }
 health() { docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$(container "$1")" 2>/dev/null || echo absent; }
 name=dp; fresh $name; driver dp-seed seed $name >/dev/null
 tenant=$(field tenant < "$drill_state/$name.expect.json")
