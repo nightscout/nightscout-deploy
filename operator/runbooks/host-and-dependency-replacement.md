@@ -28,13 +28,16 @@ recorded core commit is in `bindings/compose/SOURCE.md`.
 - When PostgreSQL is back the roles reconnect by themselves, check that it is the same database
   cluster, and serve again in the same processes. In the rehearsals the edge answered again 1 to 5
   seconds after PostgreSQL accepted connections. The api, realtime, tenant-admin, admin and ui
-  processes are not restarted. The evaluator is the exception today (measured 2026-12-02 on round-6
-  integration core `c35f57d60`): it holds a session lock that makes it the one writer of its
-  tenants' evaluator output, and when PostgreSQL restarts that lock is lost, so the evaluator exits
-  and the restart policy starts it again, about one second later in this binding. While PostgreSQL
-  stays away the new evaluator cannot start and is restarted repeatedly until PostgreSQL is back.
-  Whether the evaluator should instead re-take its lock in the same process is an open question for
-  the maintainer.
+  processes are not restarted. The evaluator is the exception, by decision (maintainer ruling
+  2026-12-02, `datastore-loss-recover-in-place` as amended): it holds a session lock that makes it
+  the one writer of its tenants' evaluator output, and when PostgreSQL stops or restarts that lock
+  is lost, so the evaluator exits at once and the restart policy starts it again, once.
+- A role that starts while PostgreSQL is away (the restarted evaluator, a new Pod, a role you start
+  by hand) does not exit: it stays up and not ready, logs `Datastore unreachable at start` and
+  retries every few seconds, and starts normally once PostgreSQL answers. Its health check fails
+  until then. A refusal that PostgreSQL types (a wrong password, a missing database) still ends the
+  start with status 1. In Kubernetes the startup and liveness probes ask `/healthz/live`, so such a
+  Pod is never killed into crash-loop back-off; readiness keeps it out of the Service.
 - Tenants are warmed again in the background. For a short time a request can answer 503 with
   `Retry-After`; clients retry.
 - A role that has not recovered after 120 s (`NS_DATASTORE_RECOVERY_BOUND_MS`) exits with status 1.
