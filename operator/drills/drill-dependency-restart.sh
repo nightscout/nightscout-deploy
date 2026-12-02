@@ -37,9 +37,9 @@ vault-restart)
   step a-keeps-serving-while-sealed "$(driver dp-p1 probe $name --tenant a | field admitted)" true
   # Control plane: provisioning needs the tenant's Transit key, so it is refused with the retryable code
   # (the primer retries it, then reports it), never a non-retryable refusal, and creates nothing.
-  p=d$(openssl rand -hex 3 | cut -c1-6)
-  node -e 'const p=process.argv[1];process.stdout.write(JSON.stringify({version:1,tenants:[{id:p+"-0000-4000-8000-000000000000",hosts:["drill-"+p+".example.test"],issueRootSecret:true}]})+"\n")' "$p" > "$drill_state/primer/add.json"
-  chmod 0600 "$drill_state/primer/add.json"
+  p=d$(openssl rand -hex 4 | cut -c1-7)
+  node -e 'const p=process.argv[1];process.stdout.write(JSON.stringify({version:1,tenants:[{id:p+"-0000-4000-8000-000000000000",hosts:["drill-"+p+".example.test"],issueRootSecret:true}]})+"\n")' "$p" > "$state/primer/add.json"
+  chmod 0600 "$state/primer/add.json"
   refused=$(client dp-pv deploy/multitenant/prime.js add 2>&1 | field codes || true)
   step provision-refused-retryable-while-sealed "$refused" '{"TENANT_PROVISION_VAULT_UNAVAILABLE":1}'
   step provision-created-nothing-while-sealed "$(registry_count "$p")" 0
@@ -47,7 +47,7 @@ vault-restart)
   # Recovery: the unseal step only. No role is restarted.
   [ "${NS_DRILL_SKIP_RECOVERY:-}" = 1 ] || step unseal "\"$("$stack" bootstrap 2>/dev/null | field state)\"" '"existing-demo-unsealed"'
   # The same request, retried after the unseal, completes: the tenant id is the idempotency key.
-  [ "${NS_DRILL_SKIP_RECOVERY:-}" = 1 ] || { client dp-pv2 deploy/multitenant/prime.js add >/dev/null 2>&1 || true; step provision-completes-after-unseal "$(registry_count "$p")" 1; rm -f "$drill_state/primer/add.json"; }
+  [ "${NS_DRILL_SKIP_RECOVERY:-}" = 1 ] || { client dp-pv2 deploy/multitenant/prime.js add >/dev/null 2>&1 || true; step provision-completes-after-unseal "$(registry_count "$p")" 1; rm -f "$state/primer/add.json"; }
   ;;
 postgres-restart|postgres-outage)
   # Core decision datastore-loss-recover-in-place: every role reports itself unhealthy while it
