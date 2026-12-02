@@ -50,16 +50,17 @@ test('realtime K=1,2,3: one Pod per ordinal, disjoint slices covering every tena
       const edge = r.value.socketEdge.deployment.spec.template.spec.containers[0];
       const map = JSON.parse(env(edge, 'NS_REALTIME_STATIC_ROUTE_MAP').value);
       assert.equal(map.count, k); assert.equal(map.upstreams.length, k);
-      for (const tenant of tenants.slice(0, 200)) assert.match(map.upstreams[bucket(tenant, k)], new RegExp('^http://realtime-' + bucket(tenant, k) + '\\.realtime-peers\\.'));
+      for (const tenant of tenants.slice(0, 200)) assert.match(map.upstreams[bucket(tenant, k)], new RegExp('^http://realtime-k' + k + '-' + bucket(tenant, k) + '\\.realtime-peers\\.'));
       assert.match(r.value.edge.config.data['nginx.conf'], /upstream realtime \{ server socket-edge:1343; \}/);
       const peers = JSON.parse(env(evaluator.spec.template.spec.containers[0], 'NS_REALTIME_SLICE_PEERS').value);
-      assert.deepEqual(peers.map(p => p.url), Array.from({ length: k }, (_, i) => 'http://realtime-' + i + '.realtime-peers.' + inputs.namespace + '.svc:19003/'));
+      assert.deepEqual(peers.map(p => p.url), Array.from({ length: k }, (_, i) => 'http://realtime-k' + k + '-' + i + '.realtime-peers.' + inputs.namespace + '.svc:19003/'));
     }
     if (previous) {
-      // K change: the Pod template changes only in NS_SLICE_COUNT and the writer target count
-      // NS_REALTIME_SLICES, both K (an ordinary rolling update).
-      const strip = t => JSON.stringify(t, (key, value) => key === 'env' ? value.filter(row => !['NS_SLICE_COUNT', 'NS_REALTIME_SLICES'].includes(row.name)) : value);
+      // K change (a new set per K, K-CHANGE-A1): the Pod template changes only in the slices label, NS_SLICE_COUNT,
+      // the writer target count NS_REALTIME_SLICES and the realtime address template, all K.
+      const strip = t => JSON.stringify(t, (key, value) => key === 'env' ? value.filter(row => !['NS_SLICE_COUNT', 'NS_REALTIME_SLICES', 'NS_REALTIME_SLICE_URL'].includes(row.name)) : key === 'nightscout.org/slices' ? undefined : value);
       assert.equal(strip(previous.spec.template), strip(set.spec.template));
+      assert.equal(previous.metadata.name, 'realtime-k' + (k - 1)); assert.equal(set.metadata.name, 'realtime-k' + k);
     }
     previous = set;
   }
@@ -80,7 +81,7 @@ test('realtime K=2: every internal caller addresses the tenant owner Pod', { ski
   const source = Object.fromEntries(container.env.filter(row => 'value' in row).map(row => [row.name, row.value]));
   const peers = ownership.peers(source, listener.resolve(['evaluator'], source), { maxBytes: 4096, timeoutMs: 1000 });
   assert.equal(peers.count, k);
-  const pod = url => Number(/^http:\/\/realtime-(\d+)\.realtime-peers\./.exec(url)?.[1]);
+  const pod = url => Number(/^http:\/\/realtime-k\d+-(\d+)\.realtime-peers\./.exec(url)?.[1]);
   const hinted = [], alarmed = [], sample = tenants.slice(0, 256);
   for (let i = 0; i < sample.length; i += 64) {
     await peers.hint({ tenants: sample.slice(i, i + 64) }, endpoint => ({ hintCompletedOutput: async body => { for (const tenant of body.tenants) hinted.push([tenant, pod(endpoint.url)]); } }));

@@ -1,7 +1,7 @@
 'use strict';
 // Offline render check for evaluator K (slices.evaluator, decision statefulset-ordinal-scaling).
-// Each evaluator Pod reads its ordinal from its hostname (evaluator-<i>) and K from
-// NS_EVALUATOR_SLICES; evaluator i is the StatefulSet DNS name evaluator-<i>.evaluator under the
+// Each evaluator Pod reads its ordinal from its hostname (evaluator-k<K>-<i>) and K from
+// NS_EVALUATOR_SLICES; evaluator i is the StatefulSet DNS name evaluator-k<K>-<i>.evaluator under the
 // headless `evaluator` Service, and the slices must cover every tenant once.
 // NS_TEST_CORE names a core tree with lib/pool-membership/slice (a `git archive` of the image's core commit).
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { spawnSync } = require('node:child_process');
@@ -96,8 +96,8 @@ test('two API processes route to two private writer-driven evaluator and realtim
   for (const role of ['api', 'tenant-admin', 'evaluator', 'realtime']) {
     const workload = components[role].deployment || components[role].statefulset;
     const container = workload.spec.template.spec.containers.find(x => x.name === role);
-    assert.equal(env(container, 'NS_EVALUATOR_SLICE_URL').value, 'http://evaluator-{i}.evaluator:19002/');
-    assert.equal(env(container, 'NS_REALTIME_SLICE_URL').value, 'http://realtime-{i}.realtime-peers:19003/');
+    assert.equal(env(container, 'NS_EVALUATOR_SLICE_URL').value, 'http://evaluator-k' + components.evaluator.statefulset.spec.replicas + '-{i}.evaluator:19002/');
+    assert.equal(env(container, 'NS_REALTIME_SLICE_URL').value, 'http://realtime-k' + components.realtime.statefulset.spec.replicas + '-{i}.realtime-peers:19003/');
   }
   const failures = () => checks(manifests(value), inventory, composeDir, {}).filter(x => x.failures.length);
   assert.deepEqual(failures(), []);

@@ -45,13 +45,14 @@ Separate experiment namespaces have separate databases/Vault state.
 StatefulSet's `replicas` and the `NS_SLICE_COUNT` it renders into the Pod template. Each Pod reads
 its ordinal from the `apps.kubernetes.io/pod-index` label through the downward API
 (`NS_SLICE_ORDINAL`) and owns the tenants with `sha256(tenant) mod K == ordinal` (core
-`lib/pool-membership/slice.js`). Change K only through `slices.realtime`; a bare `kubectl scale`
-leaves the env at the old K, and a Pod whose ordinal is at or above K owns nothing. A K change
-changes the Pod template, so `tk apply` performs an ordinary StatefulSet rolling update.
+`lib/pool-membership/slice.js`). The StatefulSet is named for its K, `realtime-k<K>`, so Pod `i` is
+`realtime-k<K>-<i>.realtime-peers`. Change K only through `slices.realtime`; a bare `kubectl scale`
+leaves the env at the old K, and a Pod whose ordinal is at or above K owns nothing. A K change renders a
+new StatefulSet and removes the old one: see "Changing K" below.
 
 At K>1 the binding adds a `socket-edge` Deployment (the Compose `socket-edge.js`, conformance-tested
 against `slice.js`) that routes each tenant's realtime connections to its owning Pod by its stable
-DNS name `realtime-<n>.realtime-peers`; the edge nginx `realtime` upstream points at it, and the
+DNS name `realtime-k<K>-<n>.realtime-peers`; the edge nginx `realtime` upstream points at it, and the
 evaluator receives `NS_REALTIME_SLICE_PEERS` in ordinal order. At K=1 none of this is rendered.
 The socket-edge runs the application image's `deploy/multitenant/socket-edge.js` (`static-ownership.js` loads its
 route map). Images built before that loader accepted K 1 to 32 refuse a K above 8 when the socket-edge starts, so a
@@ -61,8 +62,8 @@ realtime K above 8 needs an application image built from a deploy commit that in
 
 `slices.evaluator` (default 1, at most 32) sets the evaluator StatefulSet's `replicas` and its
 one environment value `NS_EVALUATOR_SLICES` (decision `statefulset-ordinal-scaling`). The
-StatefulSet is governed by the headless `evaluator` Service on 19002, so Pod `evaluator-<i>` is
-`evaluator-<i>.evaluator`. At K=1 the one Pod is the unsliced evaluator.
+StatefulSet is named for its K, `evaluator-k<K>`, and governed by the headless `evaluator` Service on 19002, so
+Pod `evaluator-k<K>-<i>` is `evaluator-k<K>-<i>.evaluator`. At K=1 the one Pod is the unsliced evaluator.
 
 At K>1 each Pod derives its ordinal and slice from its hostname and K. There is no shell shim, no
 downward-API field and no per-ordinal Service. A Pod whose ordinal is K or more owns nothing and is
@@ -75,8 +76,7 @@ per evaluator slice. When it is set and `slices.evaluator` is not authored, the 
 operator override and wins. With neither, K is 1. Evaluator K is 1 to 32 (C5(6)): a derived K above 32
 refuses the render and names the smallest target that fits (`ceil(tenantCount / 32)`, 313 at 10,000
 tenants). The target comes from the capacity runs (the evaluator stage's level, C5(3) and C5(7)); the
-binding has no default for it. A roster change that moves the derived K is a K change: plan it as a
-restart and seed with the new K (below). The render inventory reports the resolved `slices`.
+binding has no default for it. A roster change that moves the derived K is a K change: see "Changing K" below. The render inventory reports the resolved `slices`.
 
 **K per tier** (maintainer ruling 2026-12-02, alignment execution log `6af8c1b3e0` item 3). The `1k` and `3k`
 `postgresSizing` tiers also carry the application K, sized on g-8vcpu-32gb application nodes for the slower Xeon
@@ -97,6 +97,59 @@ Role Secret files are copied from Kubernetes symlinks into regular 0400 files in
 directories. This includes extensionless source token files. The installer test passes the copied
 admin environment through the actual source environment reader and confirms it refuses group-readable
 input. No Secret or literal credential is rendered.
+
+## Changing K (evaluator or realtime)
+
+A K change is one apply that creates the new set and one prune that removes the old (maintainer ruling
+2026-12-02, alignment execution log `8760fea88d`). It replaces a rolling update across two Ks, which cannot
+keep one writer per tenant: a Pod at the new K and a Pod at the old K would own overlapping tenants.
+
+What changes in the render when `slices.evaluator` or `slices.realtime` changes:
+
+- The StatefulSet is a different object: `evaluator-k<K>` / `realtime-k<K>`. Its selector, Pod template and
+  PodDisruptionBudget (named the same) carry the label `nightscout.org/slices: "<K>"`, so the old and the new
+  Pods never share a selector. Services, NetworkPolicies and the hostname spread select by component only and
+  span both sets.
+- Every address names the set: `NS_EVALUATOR_SLICE_URL` and `NS_REALTIME_SLICE_URL`, the evaluator's
+  `NS_REALTIME_SLICE_PEERS`, and the socket-edge route map upstreams.
+- The connection budget holds both sets (below), and so does the namespace quota.
+
+Procedure, run from this directory with the same inputs except the new K:
+
+```bash
+tk apply environments/<env> --dangerous-auto-approve   # creates the new set; the old set keeps serving
+tk prune environments/<env> --dangerous-auto-approve   # deletes what the render no longer holds: the old set
+```
+
+Between the two commands the new Pods start and wait unready: at owner open core retries while the old
+set holds the tenants, then takes them once the old Pods exit. `tk prune` ends the old Pods, so the new set
+becomes Ready. Pause is global for the role (the evaluator's termination grace plus boot and catch-up; every
+realtime slice primes at once and the socket-edge Deployment restarts, which drops every socket). The
+K-CHANGE-DRILL reports the measured pause.
+
+- **`injectLabels`.** Tanka prunes only objects carrying its environment label, which it adds when the
+  environment's `spec.json` sets `injectLabels: true` (all three environments here do). Objects applied
+  before that was enabled carry no label: delete the old unlabelled `evaluator` and `realtime`
+  StatefulSets and their PodDisruptionBudgets once by hand; `tk prune` removes sets from the next K change on.
+- **Prune cannot be folded into the apply for this Tanka version.** Measured against `tk` v0.20.0: `tk apply
+  --help` lists no prune flag, and `tk prune <path>` is a separate command. A GitOps applier with prune
+  enabled does it in one step. Skipping `tk prune` is safe, but leaves the new set waiting unready while
+  the old set keeps serving every tenant; run `tk prune` to complete the change.
+- **K down needs `previousSlices`.** Set `previousSlices: {evaluator: <old K>, realtime: <old K>}` (either
+  key) in the inputs for an apply that lowers K, and remove it after the prune. It sizes the connection budget
+  and the namespace quota for the old set that is still running. A K that rises, or stays, is covered without it.
+- **PostgreSQL restarts.** `max_connections` is rendered from the connection budget into the PostgreSQL
+  StatefulSet, so a K change that moves the budget also changes its Pod template and restarts PostgreSQL
+  once with that apply. Pin `postgresMaxConnections` to the larger Ks' budget to avoid it.
+- **Compose** has no StatefulSet: a K change there is a re-render and `docker compose up --remove-orphans`.
+
+**Connection budget.** Between `tk apply` and `tk prune` the old set serves at its full pools while the new
+set waits with what an unready Pod has already opened: the operation pool, the registry's 2, the one owner
+attempt, and for the evaluator its read pool (`kChangeOverlap` in the inventory; read-derived at core
+`1978ffd29`, so the K-CHANGE-DRILL reads connections back against it). The old Pods' transient
+connections are counted too. The budget is the larger of the steady set and this overlap, never two steady sets.
+Credentials seeded for the install's K are unchanged by this procedure; whether a K change needs a new
+`NS_EVALUATOR_WORKERS` seed is measured by the drill, not asserted here.
 
 ## PostgreSQL sizing and its own node
 

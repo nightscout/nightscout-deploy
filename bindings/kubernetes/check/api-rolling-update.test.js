@@ -40,10 +40,10 @@ test('api rolls with maxUnavailable 0, a preStop sleep inside the grace, apiRepl
       const set = r.value.components[role].statefulset;
       for (const c of set.spec.template.spec.containers) assert.equal(c.lifecycle, undefined, role);
       assert.equal(set.spec.minReadySeconds, 15, role);
-      // C5(6), maintainer 2026-12-02: a disruption budget and a default hostname spread per sliced role.
+      // C5(6), maintainer 2026-12-02: a disruption budget (per set) and a default hostname spread (by component, spanning both sets of a K change) per sliced role.
       assert.deepEqual(r.value.components[role].disruptionBudget.spec, { maxUnavailable: 1, selector: { matchLabels: set.spec.selector.matchLabels } }, role);
       assert.deepEqual(set.spec.template.spec.topologySpreadConstraints, [{ maxSkew: 1, topologyKey: 'kubernetes.io/hostname',
-        whenUnsatisfiable: 'ScheduleAnyway', labelSelector: { matchLabels: set.spec.selector.matchLabels } }], role);
+        whenUnsatisfiable: 'ScheduleAnyway', labelSelector: { matchLabels: Object.fromEntries(Object.entries(set.spec.selector.matchLabels).filter(([key]) => key !== 'nightscout.org/slices')) } }], role);
     }
     assert.equal(api.spec.replicas, overrides.apiReplicas || 2);
     const pdb = r.value.components.api.disruptionBudget;
