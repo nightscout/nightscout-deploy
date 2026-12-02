@@ -6,11 +6,12 @@
 // tenant-admin is a one-replica Recreate Deployment.
 // evaluator and realtime are StatefulSets: a Pod's slice is its ordinal (the pod-index label,
 // through the downward API) and K is NS_SLICE_COUNT, rendered from the same value that sets the
-// replica count (c.slices.<role>). A K change is an ordinary rolling update triggered by that
-// env change. A Pod whose ordinal is at or above K owns no tenant (core hashes tenant mod K).
-// The evaluator reads its ordinal from its hostname (Pod evaluator-<i>) and K from
-// NS_EVALUATOR_SLICES. Its governing Service `evaluator` is headless, so evaluator i is
-// evaluator-<i>.evaluator; at K=1 `evaluator` resolves to the one Pod.
+// replica count (c.slices.<role>). The set is named for its K (evaluator-k<K>, realtime-k<K>) and a
+// K change is one apply that creates the new set; `tk prune` removes the old one (README, "Changing K").
+// While both exist the new Pods wait unready at owner open (core) and the old set keeps serving.
+// The evaluator reads its ordinal from its hostname (Pod evaluator-k<K>-<i>) and K from
+// NS_EVALUATOR_SLICES. Its governing Service `evaluator` is headless and spans both sets, so
+// evaluator i is evaluator-k<K>-<i>.evaluator; at K=1 `evaluator` resolves to the one Pod.
 {
   ports:: { api: 19001, evaluator: 19002, realtime: 19003, 'tenant-admin': 19004 },
   // The routing proxy that sends a tenant's realtime connections to its owning Pod
@@ -45,14 +46,20 @@
     assert std.isNumber(k) && k == std.floor(k) && k >= 1 && k <= 32 : 'slices.realtime must be an integer 1..32';
     local label(role) = { 'app.kubernetes.io/name': 'nightscout', 'app.kubernetes.io/part-of': 'nightscout-multitenant', 'app.kubernetes.io/component': role };
     local meta(name, role) = { name: name, namespace: c.namespace, labels: label(role) };
+    // A K change is one apply that creates the new set and prunes the old (maintainer ruling 2026-12-02,
+    // K-CHANGE-A1): an evaluator or realtime StatefulSet is named for its K (evaluator-k<K>) and carries
+    // the slices label, so the old and the new set are different objects whose Pods never share a
+    // selector. Services, NetworkPolicies and the spread select by component only and span both sets.
+    local setName(role) = role + '-k' + (if role == 'realtime' then k else e);
+    local sliceLabel(role) = label(role) + { 'nightscout.org/slices': std.toString(if role == 'realtime' then k else e) };
     local source = raw.roleTemplate.spec;
     // Pod DNS names under the realtime governing (headless) Service.
-    local realtimePod(i, port) = 'http://realtime-' + i + '.realtime-peers.' + c.namespace + '.svc:' + port + '/';
+    local realtimePod(i, port) = 'http://realtime-k' + k + '-' + i + '.realtime-peers.' + c.namespace + '.svc:' + port + '/';
     local targets(role) = [
       { name: 'NS_INPUT_TRANSPORT', value: c.inputTransport },
       { name: 'NS_REALTIME_SLICES', value: std.toString(k) },
-      { name: 'NS_EVALUATOR_SLICE_URL', value: 'http://evaluator-{i}.evaluator:19002/' },
-      { name: 'NS_REALTIME_SLICE_URL', value: 'http://realtime-{i}.realtime-peers:19003/' },
+      { name: 'NS_EVALUATOR_SLICE_URL', value: 'http://evaluator-k' + e + '-{i}.evaluator:19002/' },
+      { name: 'NS_REALTIME_SLICE_URL', value: 'http://realtime-k' + k + '-{i}.realtime-peers:19003/' },
     ] + (if role == 'evaluator' then [] else [{ name: 'NS_EVALUATOR_SLICES', value: std.toString(e) }]);
     local sliceEnv(role) =
       if role == 'realtime' then [
@@ -122,7 +129,7 @@
     };
     local workload(role) =
       if std.member($.ordinal, role) then {
-        apiVersion: 'apps/v1', kind: 'StatefulSet', metadata: meta(role, role),
+        apiVersion: 'apps/v1', kind: 'StatefulSet', metadata: meta(setName(role), role) + { labels: sliceLabel(role) },
         spec: {
           replicas: if role == 'realtime' then k else e,
           // The evaluator's intake Service governs its Pods (evaluator-<i>.evaluator).
@@ -133,12 +140,12 @@
           // A rolling update waits this long after a replaced Pod is ready before the next, so the
           // restarted slices' first loads do not overlap (D6 H12b, maintainer 2026-11-30).
           minReadySeconds: $.sliceMinReadySeconds,
-          selector: { matchLabels: label(role) },
+          selector: { matchLabels: sliceLabel(role) },
           // Default spread of the slices across nodes (C5(6), maintainer 2026-12-02): losing one node
           // takes only that node's share. ScheduleAnyway evens counts but still lets several slices
           // share a node (density stays C5(3)'s). An authored placement's topologySpreadConstraints
           // (placement / placementByWorkload) replaces it.
-          template: { metadata: { labels: label(role) }, spec: spec(role) + {
+          template: { metadata: { labels: sliceLabel(role) }, spec: spec(role) + {
             topologySpreadConstraints: [{ maxSkew: 1, topologyKey: 'kubernetes.io/hostname', whenUnsatisfiable: 'ScheduleAnyway',
               labelSelector: { matchLabels: label(role) } }],
           } },
@@ -171,9 +178,11 @@
           // api-rolling-update: at most one api Pod down for a voluntary disruption (a node drain).
           // The evaluator and realtime slices likewise (C5(6), maintainer 2026-12-02): a drain takes
           // their slices down one at a time.
+          // A sliced role's budget is per set (named and selected by K): the old set's budget goes with it at prune.
           [if role == 'api' || std.member($.ordinal, role) then 'disruptionBudget']: {
-            apiVersion: 'policy/v1', kind: 'PodDisruptionBudget', metadata: meta(role, role),
-            spec: { maxUnavailable: 1, selector: { matchLabels: label(role) } },
+            apiVersion: 'policy/v1', kind: 'PodDisruptionBudget',
+            metadata: if role == 'api' then meta(role, role) else meta(setName(role), role) + { labels: sliceLabel(role) },
+            spec: { maxUnavailable: 1, selector: { matchLabels: if role == 'api' then label(role) else sliceLabel(role) } },
           },
           internal: service(role + '-internal', role, [{ name: 'internal', port: $.ports[role], targetPort: 'int-role' }], true),
         } + (if role == 'realtime' then {

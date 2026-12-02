@@ -1,7 +1,13 @@
 // Bound one namespace while allowing every controller to overlap a replacement.
 // This is a ceiling on declared requests, not a placement plan or a limit on usage.
-function(workloads, namespace, runId)
+// previous: role -> K of the set a K change replaces (inputs previousSlices). A sliced StatefulSet is
+// allowed its own copies plus the larger of its replacement's and the old set's (K-CHANGE-A1: both
+// sets exist between `tk apply` and `tk prune`); every other workload keeps twice its copies.
+function(workloads, namespace, runId, previous={})
 local copies(w) = std.get(w.spec, if w.kind == 'Job' then 'parallelism' else 'replicas', 1);
+local allowed(w) =
+  local role = std.get(std.get(w.metadata, 'labels', {}), 'app.kubernetes.io/component', '');
+  if w.kind == 'StatefulSet' && std.objectHas(previous, role) then copies(w) + std.max(copies(w), previous[role]) else 2 * copies(w);
 local actors(w) = w.spec.template.spec.containers + std.get(w.spec.template.spec, 'initContainers', []);
 // Workload overrides accept ordinary Kubernetes CPU and memory/storage quantities.
 // Numeric output is in millicores for CPU and bytes for memory/storage.
@@ -13,7 +19,7 @@ local quantity(q) =
   if std.length(suffixes)==0 then std.parseJson(q)
   else local s = suffixes[0]; std.parseJson(std.substr(q,0,std.length(q)-std.length(s))) * units[s];
 local sum(xs) = std.foldl(function(a,b) a+b, xs, 0);
-local total(key) = sum([2 * copies(w) * sum([
+local total(key) = sum([allowed(w) * sum([
   std.ceil(quantity(std.get(a.resources.requests,key,'0')) * (if key == 'cpu' then 1000 else 1))
   for a in actors(w)]) for w in workloads]);
 local meta(name) = { name: name, namespace: namespace, labels: { 'nightscout.org/run-id': runId } };
@@ -24,7 +30,7 @@ local meta(name) = { name: name, namespace: namespace, labels: { 'nightscout.org
       'requests.cpu': total('cpu') + 'm',
       'requests.memory': std.toString(total('memory')),
       'requests.ephemeral-storage': std.toString(total('ephemeral-storage')),
-      pods: std.toString(sum([2 * copies(w) for w in workloads])),
+      pods: std.toString(sum([allowed(w) for w in workloads])),
     } },
   },
   limitRange: {

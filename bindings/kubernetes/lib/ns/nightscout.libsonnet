@@ -49,6 +49,10 @@
     // Writer-driven is the only input transport; the field is kept for existing binding inputs.
     inputTransport: 'writer-driven',
     slices: { realtime: 1, evaluator: 1 },
+    // K of the sets a K change replaces ({evaluator, realtime}, either optional). Needed only to apply a K
+    // that is lower than the running one (K down); it sizes the connection budget and the namespace
+    // quota for the overlap between `tk apply` and `tk prune`, and is removed after the prune (README).
+    previousSlices: {},
     // Above the serve.internal drain deadline (NS_SERVE_INTERNAL_SHUTDOWN_TIMEOUT_MS, default
     // 5000 ms, at most 8000 ms since core round-5 RS; decision internal-listener-graceful-shutdown).
     // For api it must also hold the preStop sleep plus core's 10 s shutdown bound
@@ -978,8 +982,10 @@
               (if authored && overrides.resources[name].limits != null then { limits: overrides.resources[name].limits } else {})
             else selected;
           local containers(key) = [x + { resources: resources(x.name) } for x in spec[key]];
+          // placementByWorkload is keyed by role: the sliced StatefulSets are named evaluator-k<K>, realtime-k<K>.
+          local placeKey = if v.kind == 'StatefulSet' && std.member(['evaluator', 'realtime'], std.get(v.metadata.labels, 'app.kubernetes.io/component', '')) then v.metadata.labels['app.kubernetes.io/component'] else name;
           local placement = if name == 'postgres' && c.postgresNode != null then $.postgresPlacement(c)
-            else c.placement + (if std.objectHas(c.placementByWorkload, name) then c.placementByWorkload[name] else {});
+            else c.placement + (if std.objectHas(c.placementByWorkload, placeKey) then c.placementByWorkload[placeKey] else {});
           local templatePatch = { spec+: {
             template+: { metadata+: { labels+: ownership, annotations+: identity }, spec+: placement + {
               imagePullSecrets: c.imagePullSecrets,
@@ -1001,7 +1007,7 @@
     // The budget counts a CronJob as the Job it creates (the Forbid policy keeps one Pod at a time).
     local jobShaped(w) = if w.kind == 'CronJob' then w + { kind: 'Job', spec: w.spec.jobTemplate.spec } else w;
     local workloads = [jobShaped(w) for w in collect(resources) if std.member(['Deployment','StatefulSet','Job','CronJob'], w.kind)];
-    local rendered = resources + { budget: (import 'namespace-budget.libsonnet')(workloads, c.namespace, c.runId) };
+    local rendered = resources + { budget: (import 'namespace-budget.libsonnet')(workloads, c.namespace, c.runId, c.previousSlices) };
     rendered + {
       inventory:: original.inventory + {
         schemaVersion: 1,

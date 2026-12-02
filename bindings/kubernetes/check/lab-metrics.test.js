@@ -21,7 +21,7 @@ const objects = v => Array.isArray(v) ? v.flatMap(objects) : v && typeof v === '
 const find = (v, kind, name) => objects(v).find(o => o.kind === kind && o.metadata.name === name);
 const roles = ['api', 'evaluator', 'realtime', 'tenant-admin'];
 const roleContainer = (v, role) => {
-  const w = find(v, 'Deployment', role) || find(v, 'StatefulSet', role);
+  const w = find(v, 'Deployment', role) || objects(v).find(o => o.kind === 'StatefulSet' && /^(evaluator|realtime)-k\d+$/.test(o.metadata.name) && o.metadata.name.startsWith(role + '-k'));
   return w.spec.template.spec.containers.find(x => x.name === role);
 };
 
@@ -55,7 +55,7 @@ test('on: Prometheus, exporter sidecar, NS_METRICS on every role, namespace-only
   assert.match(config, new RegExp('names: \\[' + inputs.namespace + '\\]'));
   // Every role's internal Service selects every Pod of the role (so each ordinal is a target).
   for (const role of roles) assert.deepEqual(find(v, 'Service', role + '-internal').spec.selector['app.kubernetes.io/component'], role);
-  assert.equal(find(v, 'StatefulSet', 'evaluator').spec.replicas, 2);
+  assert.equal(find(v, 'StatefulSet', 'evaluator-k2').spec.replicas, 2);
   for (const role of roles) {
     const from = find(v, 'NetworkPolicy', role + '-internal').spec.ingress[0].from.map(f => f.podSelector.matchLabels['app.kubernetes.io/component']);
     assert.ok(from.includes('metrics'), role + ' reachable by metrics');

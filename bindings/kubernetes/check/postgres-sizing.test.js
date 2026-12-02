@@ -168,7 +168,7 @@ test('tier K defaults and per-slice requests: 1k 2/3 and 3k 6/9; authored slices
     assert.equal(r.value.inventoryOut.postgresSizing.appNodeSize, 'g-8vcpu-32gb');
     const rt = r.value.components.realtime.statefulset, ev = r.value.components.evaluator.statefulset;
     assert.equal(rt.spec.replicas, rk); assert.equal(ev.spec.replicas, ek);
-    // Per-ordinal addresses: each StatefulSet is governed by a headless Service, so Pod i is <role>-<i>.<service>.
+    // Per-ordinal addresses: each StatefulSet (named <role>-k<K>) is governed by a headless Service, so Pod i is <role>-k<K>-<i>.<service>.
     assert.equal(rt.spec.serviceName, 'realtime-peers'); assert.equal(ev.spec.serviceName, 'evaluator');
     assert.equal(r.value.components.realtime.peers.spec.clusterIP, 'None');
     assert.equal(r.value.components.evaluator.intake.spec.clusterIP, 'None');
@@ -176,7 +176,7 @@ test('tier K defaults and per-slice requests: 1k 2/3 and 3k 6/9; authored slices
     assert.equal(env(rt.spec.template.spec, 'realtime', 'NS_SLICE_ORDINAL').valueFrom.fieldRef.fieldPath, "metadata.labels['apps.kubernetes.io/pod-index']");
     assert.equal(env(ev.spec.template.spec, 'evaluator', 'NS_EVALUATOR_SLICES').value, String(ek));
     const peers = JSON.parse(env(ev.spec.template.spec, 'evaluator', 'NS_REALTIME_SLICE_PEERS').value);
-    assert.deepEqual(peers.map(p => p.url), Array.from({ length: rk }, (_, i) => 'http://realtime-' + i + '.realtime-peers.' + inputs.namespace + '.svc:19003/'));
+    assert.deepEqual(peers.map(p => p.url), Array.from({ length: rk }, (_, i) => 'http://realtime-k' + rk + '-' + i + '.realtime-peers.' + inputs.namespace + '.svc:19003/'));
     const edge = r.value.socketEdge.deployment.spec.template.spec.containers[0];
     assert.equal(edge.env.find(row => row.name === 'NS_REALTIME_STATIC_COUNT').value, String(rk));
     assert.equal(JSON.parse(edge.env.find(row => row.name === 'NS_REALTIME_STATIC_ROUTE_MAP').value).upstreams.length, rk);

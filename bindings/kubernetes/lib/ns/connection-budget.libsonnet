@@ -124,8 +124,26 @@
     local pods = { api: api + std.ceil(api / 4), realtime: kr, evaluator: ke, 'tenant-admin': 1, admin: 1 } + (if vc.enabled(c) then { vcpool: vc.pods(c) } else {});
     local pools = std.foldl(function(s, r) s + pods[r] * perPod[r], std.objectFields(pods), 0);
     local podCount = std.foldl(function(s, r) s + pods[r], std.objectFields(pods), 0);
-    local transient = d.transientPerPod * podCount;
-    local budget = pools + transient + d.superuserReserved + d.clinicalReserved;
+    // K change overlap (K-CHANGE-A1): between `tk apply` and `tk prune` the old set (K old, previousSlices
+    // or, when not stated, the new K) serves at its full pools while the new set (K) waits unready at
+    // owner open. A waiting Pod has opened what precedes the owner: operation pool, registry 2 and the one
+    // owner attempt (evaluator also its read pool); the pgstream/data pools open after it. Read-derived at
+    // core 1978ffd29 (evaluator-preview.js registry before writer-driven open; preview-realtime.js registry
+    // before ownership.start); the harness reads connections back against it. Budget the larger of the
+    // steady set and the overlap, never the sum of two steady sets.
+    local previous(role) = std.get(std.get(c, 'previousSlices', {}), role, pods[role]);
+    local waiting = {
+      realtime: p.operation + 2 + 1,
+      evaluator: p.operation + p.read + 2 + 1,
+    };
+    local overlapRole(r) =
+      local old = previous(r);
+      { pools: std.max(0, old * perPod[r] + pods[r] * waiting[r] - pods[r] * perPod[r]), pods: old };
+    local overlap = { [r]: overlapRole(r) for r in ['realtime', 'evaluator'] };
+    local overlapPools = std.foldl(function(s, r) s + overlap[r].pools, std.objectFields(overlap), 0);
+    local overlapPods = std.foldl(function(s, r) s + overlap[r].pods, std.objectFields(overlap), 0);
+    local transient = d.transientPerPod * (podCount + overlapPods);
+    local budget = pools + overlapPools + transient + d.superuserReserved + d.clinicalReserved;
     local explicit = std.get(c, 'postgresMaxConnections', null);
     assert explicit == null || (integer(explicit) && explicit >= 44 && explicit <= 10000) :
       'postgresMaxConnections must be null or an integer from 44 to 10000';
@@ -145,6 +163,7 @@
       perPod: perPod,
       pods: pods,
       poolConnections: pools,
+      kChangeOverlap: overlap,
       transient: transient,
       superuserReserved: d.superuserReserved,
       clinicalReserved: d.clinicalReserved,

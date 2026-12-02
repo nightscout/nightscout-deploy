@@ -54,6 +54,8 @@ function podLabels (m) {
 }
 const containersOf = spec => [...(spec.initContainers || []), ...(spec.containers || [])];
 const id = m => m.kind + '/' + m.metadata.name;
+// A sliced role's StatefulSet is named for its K (K-CHANGE-A1): evaluator-k<K>, realtime-k<K>.
+const setOf = (w, role) => w.kind === 'StatefulSet' && w.metadata.name === role + '-k' + w.spec.replicas;
 const selects = (selector, labels) => !!selector && Object.keys(selector).length > 0 && Object.entries(selector).every(([k, v]) => labels[k] === v);
 
 function checks (all, inventory, composeDir, envMain) {
@@ -185,7 +187,7 @@ function checks (all, inventory, composeDir, envMain) {
     const postgres = workloads.find(w => w.metadata.name === 'postgres');
     if (podSpec(postgres).containers.find(c => c.name === 'postgres').args.some(x => /wal_level=logical|wal2json/.test(x))) fail('writer-driven input must omit logical decoding');
     for (const role of ['api', 'evaluator', 'realtime', 'tenant-admin']) {
-      const workload = workloads.find(w => w.metadata.name === role);
+      const workload = workloads.find(w => w.metadata.name === role || setOf(w, role));
       const env = Object.fromEntries(podSpec(workload).containers.find(c => c.name === role).env.map(x => [x.name, x.value]));
       if (env.NS_INPUT_TRANSPORT !== 'writer-driven' || env.NS_EVALUATOR_SLICES !== String(inventory.slices.evaluator) || env.NS_REALTIME_SLICES !== String(inventory.slices.realtime)) fail(role + ' writer target counts differ from the bound slices');
     }
@@ -199,7 +201,7 @@ function checks (all, inventory, composeDir, envMain) {
     if (hosts.length !== 1) return fail('the evaluator must run in exactly one workload, found ' + hosts.length);
     const w = hosts[0], k = inventory.slices.evaluator;
     if (w.kind !== 'StatefulSet' || w.spec.replicas !== k) fail(id(w) + ' must be a StatefulSet of slices.evaluator replicas');
-    if (w.metadata.name !== 'evaluator' || w.spec.serviceName !== 'evaluator') fail('the evaluator StatefulSet must be governed by the evaluator Service (Pod DNS evaluator-<i>.evaluator)');
+    if (!setOf(w, 'evaluator') || w.spec.serviceName !== 'evaluator') fail('the evaluator StatefulSet must be named evaluator-k<K> and governed by the evaluator Service (Pod DNS evaluator-k<K>-<i>.evaluator)');
     const container = podSpec(w).containers.find(c => c.name === 'evaluator'), env = container.env || [];
     if (env.find(e => e.name === 'NS_EVALUATOR_SLICES')?.value !== String(k)) fail('NS_EVALUATOR_SLICES must equal slices.evaluator');
     if (env.some(e => ['NS_PGSTREAM_EVALUATOR_SLICE', 'NS_PGSTREAM_RECEIVER_URL', 'NS_SLICE_ORDINAL'].includes(e.name))) fail('the evaluator derives its slice and receiver from its hostname and K');
@@ -215,7 +217,7 @@ function checks (all, inventory, composeDir, envMain) {
 
   run('realtime-slices', fail => {
     // Realtime slice = pod index, K = NS_SLICE_COUNT, both from the one `slices.realtime` value.
-    const w = workloads.find(x => x.kind === 'StatefulSet' && x.metadata.name === 'realtime');
+    const w = workloads.find(x => setOf(x, 'realtime'));
     if (!w) return fail('realtime must be a StatefulSet');
     const env = Object.fromEntries((podSpec(w).containers.find(c => c.name === 'realtime').env || []).map(e => [e.name, e]));
     if (env.NS_SLICE_COUNT?.value !== String(w.spec.replicas) || w.spec.replicas !== inventory.slices.realtime) fail('NS_SLICE_COUNT and replicas must both be slices.realtime');
@@ -248,12 +250,41 @@ function checks (all, inventory, composeDir, envMain) {
 
   run('slice-rollout-pacing', fail => {
     // D6 H12b: evaluator and realtime StatefulSets pace a rolling update by minReadySeconds.
-    for (const w of workloads) if (w.kind === 'StatefulSet' && ['evaluator', 'realtime'].includes(w.metadata.name) &&
+    const sliced = w => setOf(w, 'evaluator') || setOf(w, 'realtime');
+    for (const w of workloads) if (sliced(w) &&
       !(Number.isSafeInteger(w.spec.minReadySeconds) && w.spec.minReadySeconds > 0)) fail(id(w) + ' must set minReadySeconds');
     // C5(6) (maintainer, 2026-12-02): a node drain takes their slices down one at a time.
-    for (const w of workloads) if (w.kind === 'StatefulSet' && ['evaluator', 'realtime'].includes(w.metadata.name)) {
+    for (const w of workloads) if (sliced(w)) {
       const pdbs = all.filter(m => m.kind === 'PodDisruptionBudget' && selects(m.spec.selector?.matchLabels, podLabels(w)));
       if (pdbs.length !== 1 || pdbs[0].spec.maxUnavailable !== 1) fail('exactly one PodDisruptionBudget with maxUnavailable 1 must select ' + id(w) + ' Pods (found ' + pdbs.length + ')');
+    }
+  });
+
+  run('k-change-sets', fail => {
+    // K-CHANGE-A1: a K change is one apply that creates the new set and `tk prune` removes the old, so each
+    // sliced StatefulSet is named for its K and carries the slices label in its selector, Pod template and
+    // PodDisruptionBudget; Services and the spread select by component only and span both sets; every
+    // address a role derives names the set (evaluator-k<K>-<i>, realtime-k<K>-<i>).
+    const label = 'nightscout.org/slices';
+    for (const role of ['evaluator', 'realtime']) {
+      const sets = workloads.filter(w => w.kind === 'StatefulSet' && w.metadata.name.startsWith(role + '-k'));
+      if (sets.length !== 1) { fail('exactly one ' + role + ' StatefulSet must be rendered (found ' + sets.length + ')'); continue; }
+      const w = sets[0], k = String(w.spec.replicas);
+      if (w.metadata.name !== role + '-k' + k) fail(id(w) + ' must be named ' + role + '-k' + k);
+      if (w.spec.selector.matchLabels[label] !== k || podLabels(w)[label] !== k) fail(id(w) + ' selector and Pod template must carry ' + label + '=' + k);
+      const pdb = all.find(m => m.kind === 'PodDisruptionBudget' && m.metadata.name === w.metadata.name);
+      if (!pdb || pdb.spec.selector?.matchLabels?.[label] !== k) fail(id(w) + ' needs a PodDisruptionBudget of the same name that selects ' + label + '=' + k);
+      for (const t of w.spec.template.spec.topologySpreadConstraints || []) if (label in (t.labelSelector?.matchLabels || {})) fail(id(w) + ' spread must select by component only, so it spans both sets');
+      for (const svc of services) if (selects(svc.spec.selector, podLabels(w)) && label in svc.spec.selector) fail(id(svc) + ' must select by component only, so it spans both sets');
+      const addr = (c, name) => (c.env || []).find(e => e.name === name)?.value;
+      for (const host of workloads) for (const c of podSpec(host).containers || []) {
+        const ev = addr(c, 'NS_EVALUATOR_SLICE_URL'), rt = addr(c, 'NS_REALTIME_SLICE_URL'), peers = addr(c, 'NS_REALTIME_SLICE_PEERS');
+        if (role === 'evaluator' && ev !== undefined && !ev.startsWith('http://evaluator-k' + k + '-{i}.evaluator:')) fail(id(host) + ' ' + c.name + ' NS_EVALUATOR_SLICE_URL must name evaluator-k' + k);
+        if (role === 'realtime' && rt !== undefined && !rt.startsWith('http://realtime-k' + k + '-{i}.realtime-peers:')) fail(id(host) + ' ' + c.name + ' NS_REALTIME_SLICE_URL must name realtime-k' + k);
+        if (role === 'realtime' && peers !== undefined && !JSON.parse(peers).every(p => p.url.startsWith('http://realtime-k' + k + '-'))) fail(id(host) + ' ' + c.name + ' NS_REALTIME_SLICE_PEERS must name realtime-k' + k);
+        const map = addr(c, 'NS_REALTIME_STATIC_ROUTE_MAP');
+        if (role === 'realtime' && map !== undefined && !JSON.parse(map).upstreams.every(u => u.startsWith('http://realtime-k' + k + '-'))) fail(id(host) + ' ' + c.name + ' route map upstreams must name realtime-k' + k);
+      }
     }
   });
 
@@ -395,7 +426,7 @@ function checks (all, inventory, composeDir, envMain) {
     if (!sqlPeers.includes('ui'))
       fail('UI registry identity needs scoped PostgreSQL ingress');
     for(const role of ['api','realtime','evaluator','tenant-admin','admin']){
-      const spec=podSpec(workloads.find(w=>w.metadata.name===role));
+      const spec=podSpec(workloads.find(w=>w.metadata.name===role||setOf(w,role)));
       const container=spec.containers.find(c=>c.name===role);
       if(!container.volumeMounts.some(v=>v.name==='secret-'+role&&v.mountPath==='/run/ns-config'&&v.readOnly))fail(role+' needs its projected Secret');
     }
