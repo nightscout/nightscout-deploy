@@ -84,10 +84,11 @@ restart and seed with the new K (below). The render inventory reports the resolv
 set by T1 at planned peak, realtime K by priming within the 120 s deadline after a planned restart (C5(3)). A
 role's authored `slices` value wins, and `evaluatorTenantsPerSlice` wins over the tier for the evaluator; 5k and
 10k carry no K. On a pool held to 8358-class CPUs 3k needs evaluator 4 and realtime 6. The tier's `appNodeSize`
-is recorded in the inventory, not enforced: 1k fits on 2 such nodes and 3k on 3 (fit check, read-derived from
-launch 2b's measured node capacity and per-slice use). The tier does not size the realtime or evaluator requests;
-author `resources` for a capacity run (realtime measured about 2.6 GiB and 0.4 cores per slice at about 500 primed
-tenants on 8168, above the rendered default request).
+is recorded in the inventory, not enforced: 1k fits on 2 such nodes and 3k on 3 (fit check against launch 2b's
+measured node capacity; 3k does not fit on 2). The same tiers carry `roleRequests`, each slice's measured use at
+the ruled slice size: realtime 350m and 2600Mi (the largest slice, every tenant watched), evaluator 520m (its
+memory stays the residentMax plan below). Requests only, no CPU limit. An authored `resources` value wins per field.
+Basis in the tier file's comment.
 
 - **Seed with the same K:** `NS_EVALUATOR_WORKERS=K scripts/secrets.sh seed ...` (the inventory's
   `seed.environment` names it). Bootstrap records K; changing K needs a fresh namespace.

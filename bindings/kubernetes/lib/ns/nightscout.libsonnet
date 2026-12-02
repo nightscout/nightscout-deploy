@@ -151,7 +151,8 @@
       'postgresSettings must not set ' + std.join(', ', forbidden) + ' (the binding owns them)';
     { settings: settings, requests: if tier == null then null else tier.requests,
       claim: if tier == null then null else tier.claim, nodeSize: if tier == null then null else tier.nodeSize,
-      appNodeSize: if tier == null then null else std.get(tier, 'appNodeSize', null) },
+      appNodeSize: if tier == null then null else std.get(tier, 'appNodeSize', null),
+      roleRequests: if tier == null then {} else std.get(tier, 'roleRequests', {}) },
 
   // PostgreSQL on its own node: the node's selector and a NoSchedule toleration for its taint, added to
   // the run's own tolerations (a capacity pool taint, for example). Refuses any other workload that would
@@ -926,13 +927,16 @@
     local budget = import 'connection-budget.libsonnet';
     local plan = budget.plan(c);
     // Planned requests: the evaluator from its owned tenants, PostgreSQL from max_connections.
-    local typical = (import 'typical-requests.json') + {
+    // A 1k or 3k tier's roleRequests (per-slice use at the ruled K) replace the typical request; authored
+    // resources still win. The evaluator's memory stays the residentMax plan.
+    local tier = $.postgresSizing(c);
+    local roleRequests = if tier == null then {} else tier.roleRequests;
+    local typical = std.mergePatch(import 'typical-requests.json', roleRequests) + {
       evaluator+: { memory: budget.quantity(plan.evaluator.memoryRequestMiB) },
       postgres+: { memory: budget.quantity(budget.mib(super.memory) + plan.postgresMemoryMiB) },
     };
     assert std.member(['limits-v1', 'requests-v1'], c.resourceAccounting) : 'unknown resource accounting';
     // A tier's requests, never below the planned memory (max_connections and /dev/shm).
-    local tier = $.postgresSizing(c);
     local sizedPostgres = if tier == null || tier.requests == null then typical.postgres else typical.postgres + {
       cpu: tier.requests.cpu,
       memory: budget.quantity(std.max(budget.mib(tier.requests.memory), budget.mib(typical.postgres.memory))),

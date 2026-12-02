@@ -15,13 +15,20 @@
     "Xeon 8168 that a DigitalOcean g- pool may draw. Read-derived from the measured launch-2b slices: evaluator K is set by T1 at",
     "planned peak (1.5 assumed), realtime K by priming within 120 s after a planned restart (C5(3)). An authored slices value or",
     "evaluatorTenantsPerSlice wins over the tier. On an 8358-class pool 3k needs evaluator 4 and realtime 6. 5k and 10k carry no",
-    "slices (no ruling); their K is authored."
+    "slices (no ruling); their K is authored.",
+    "roleRequests (same follow-up of the ruling): requests per slice at the ruled 333 realtime and 500 evaluator tenants per slice,",
+    "from launch 2b's measured per-slice use on Xeon 8168. Realtime memory 2600Mi = 400 MiB base + 5.7 MiB per watched tenant",
+    "(launch 2b: 2,614 MiB per pod at 391 watched) at the largest slice (mean + 3 sd: 385 at 3k K 9, 378 at 1k K 3), every tenant",
+    "watched; realtime CPU 350m = steady 0.377-0.403 cores at 366-403 watched, scaled to 333. Evaluator CPU 520m = 1.003-1.037 cores",
+    "at about 997 served, scaled to 500; evaluator memory stays the binding's residentMax plan (above launch 2b's 5.3 GiB at 997",
+    "scaled to the slice). Requests only: no CPU limit (main-thread-bound roles, priming runs at ELU near 1). Authored resources win."
   ],
   "tiers": {
     "1k": {
       "nodeSize": "g-4vcpu-16gb",
       "appNodeSize": "g-8vcpu-32gb",
       "slices": { "evaluator": 2, "realtime": 3 },
+      "roleRequests": { "realtime": { "cpu": "350m", "memory": "2600Mi" }, "evaluator": { "cpu": "520m" } },
       "requests": { "cpu": "2500m", "memory": "8Gi" },
       "claim": "110Gi",
       "settings": {
@@ -47,6 +54,7 @@
       "nodeSize": "g-8vcpu-32gb",
       "appNodeSize": "g-8vcpu-32gb",
       "slices": { "evaluator": 6, "realtime": 9 },
+      "roleRequests": { "realtime": { "cpu": "350m", "memory": "2600Mi" }, "evaluator": { "cpu": "520m" } },
       "requests": { "cpu": "4", "memory": "8Gi" },
       "claim": "300Gi",
       "settings": {
