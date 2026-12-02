@@ -132,9 +132,10 @@ tk prune environments/<env> --dangerous-auto-approve   # deletes what the render
 
 Between the two commands the new Pods start and wait unready: at owner open core retries while the old
 set holds the tenants, then takes them once the old Pods exit. `tk prune` ends the old Pods, so the new set
-becomes Ready. Pause is global for the role (the evaluator's termination grace plus boot and catch-up; every
-realtime slice primes at once and the socket-edge Deployment restarts, which drops every socket). The
-K-CHANGE-DRILL reports the measured pause.
+becomes Ready. The pause is global for the role being changed. K-CHANGE-A1-DRILL measured an evaluator K change
+(2 -> 3, 3 -> 2, 200 tenants): new Pods Ready 5.5-6.5 s after the prune and the backlog cleared within about 23 s.
+The other slice role rolls one slice at a time at apply (its peer list changes), so realtime keeps serving during an
+evaluator K change. A realtime K change also restarts the socket-edge Deployment, which drops every socket.
 
 - **`injectLabels`.** Tanka prunes only objects carrying its environment label, which it adds when the
   environment's `spec.json` sets `injectLabels: true` (all three environments here do). Objects applied
