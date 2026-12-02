@@ -89,10 +89,13 @@
           ports: x.ports + [{ name: 'int-role', containerPort: $.ports[role] }],
         } + (if role == 'evaluator' then { command: plan.evaluatorCommand } else {}) + {
           // Core health endpoints on the role's private listener (lib/server/serve/role-health.js).
-          // Startup budget 5 s x 180 = 900 s (Compose start_period) for a long tenant warm. Startup and
-          // readiness both use /healthz/ready; catalogue verification runs once per deployment in the
-          // provision Job (bootstrap.js), never on a probe (core C6(1)).
-          startupProbe: { httpGet: { path: '/healthz/ready', port: 'int-role' }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 180 },
+          // Startup waits up to 5 s x 180 = 900 s for the listener to answer /healthz/live. It is not
+          // /healthz/ready: a boot waits for PostgreSQL, up and not ready, for as long as the outage
+          // lasts (core datastore-wait.js, ruling 2026-12-02 (2)), and a startup probe on readiness
+          // would kill it at the budget and start crash-loop back-off. Readiness gates traffic;
+          // catalogue verification runs once per deployment in the provision Job (bootstrap.js),
+          // never on a probe (core C6(1)).
+          startupProbe: { httpGet: { path: '/healthz/live', port: 'int-role' }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 180 },
           readinessProbe: { httpGet: { path: '/healthz/ready', port: 'int-role' }, periodSeconds: 2, timeoutSeconds: 3, failureThreshold: 30 },
           // Process liveness only: /healthz/live answers while the datastore is down; a role that
           // cannot recover the datastore within its bound exits on its own (datastore-loss-recover-in-place).

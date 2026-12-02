@@ -40,7 +40,7 @@ backup directories hold synthetic data and the synthetic deployment's credential
 | `drill-operation-death.sh export\|ownership-admin-death\|ownership-lost-acknowledgement` | role death, lost acknowledgement | deployment healthy |
 | `drill-operation-death.sh provision-admin-death\|provision-lost-acknowledgement` | role death, lost acknowledgement | tenants admitted without root custody (stop condition 4) |
 | `drill-dependency-restart.sh api-death\|vault-restart\|postgres-restart` | host and dependency replacement | deployment healthy |
-| `drill-dependency-restart.sh postgres-outage` (`NS_DRILL_OUTAGE_SECONDS`, default 60: the bound on waiting for each role's own health check to fail; a role withdraws after three consecutive failed datastore probes, measured 29 s for tenant-admin in Compose on 2026-12-02 because each failed probe waits on an unresolvable host) | host and dependency replacement | deployment healthy; needs a core that recovers in place |
+| `drill-dependency-restart.sh postgres-outage` (`NS_DRILL_OUTAGE_SECONDS`, default 60: the bound on waiting for each role's own health check to fail; a role withdraws after three consecutive failed datastore probes, measured 29 s for tenant-admin in Compose on 2026-12-02 because each failed probe waits on an unresolvable host) | host and dependency replacement | deployment healthy; only the evaluator restarts, at most once (owner-lock loss; its boot then waits for PostgreSQL); needs a core whose boot waits for PostgreSQL |
 | `drill-interrupted-bootstrap.sh source-change` | interrupted upgrade | deployment unchanged |
 | `drill-interrupted-bootstrap.sh interrupted` | interrupted upgrade | needs its own prepared, never bootstrapped deployment; ends recreated and bootstrapped |
 

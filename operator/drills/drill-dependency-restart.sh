@@ -27,7 +27,10 @@ health_exit() {
 }
 # Restart count and start time of each role, for the record when a role was restarted.
 restarts() { for role in api realtime evaluator tenant-admin admin ui nginx; do printf '%s=%s ' "$role" "$(docker inspect --format '{{.RestartCount}}' "$(container "$role")")"; done; }
-started() { for role in api realtime evaluator tenant-admin admin ui nginx; do docker inspect --format '{{.State.StartedAt}}' "$(container "$role")"; done | tr '\n' ' '; }
+started() { for role in api realtime evaluator tenant-admin admin ui nginx; do printf '%s=%s ' "$role" "$(docker inspect --format '{{.State.StartedAt}}' "$(container "$role")")"; done; }
+# The started-at list without one role; one role's restart count.
+started_except() { tr ' ' '\n' <<<"$2" | grep -v "^$1=" | tr '\n' ' '; }
+restart_count() { docker inspect --format '{{.RestartCount}}' "$(container "$1")"; }
 health() { docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$(container "$1")" 2>/dev/null || echo absent; }
 name=dp; fresh $name; driver dp-seed seed $name >/dev/null
 tenant=$(field tenant < "$drill_state/$name.expect.json")
@@ -61,10 +64,12 @@ vault-restart)
   [ "${NS_DRILL_SKIP_RECOVERY:-}" = 1 ] || { client dp-pv2 deploy/multitenant/prime.js add >/dev/null 2>&1 || true; step provision-completes-after-unseal "$(registry_count "$p")" 1; rm -f "$state/primer/add.json"; }
   ;;
 postgres-restart|postgres-outage)
-  # Core decision datastore-loss-recover-in-place: every role reports itself unhealthy while it
-  # cannot admit a tenant operation, re-admits the restarted database and serves again in the
-  # same process. No role is restarted here; the started-at times prove it.
-  started_before=$(started) restarts_before=$(restarts)
+  # Core decision datastore-loss-recover-in-place, as amended 2026-12-02: every role reports itself
+  # unhealthy while it cannot admit a tenant operation, re-admits the restarted database and serves
+  # again in the same process. The evaluator alone exits when its owner lock is lost and is restarted
+  # once by the platform; its new process waits for PostgreSQL (up, not ready) instead of exiting
+  # again. The started-at times and restart counts prove it.
+  started_before=$(started) restarts_before=$(restarts) evaluator_before=$(restart_count evaluator)
   if [ "$mode" = postgres-outage ]; then
     "$stack" compose stop postgres >/dev/null 2>&1
     stopped=$(date +%s)
@@ -97,7 +102,8 @@ postgres-restart|postgres-outage)
   fi
   observe seconds-until-roles-healthy-and-edge-answers "$(( $(date +%s) - back ))"
   observe role-restart-counts "before: $restarts_before after: $(restarts)"
-  step no-role-restarted "\"$( [ "$(started)" = "$started_before" ] && echo same-processes || echo restarted)\"" '"same-processes"'
+  step only-evaluator-restarted "\"$( [ "$(started_except evaluator "$started_before")" = "$(started_except evaluator "$(started)")" ] && echo same-processes || echo restarted)\"" '"same-processes"'
+  step evaluator-restarted-at-most-once "$(( $(restart_count evaluator) - evaluator_before <= 1 ? 1 : 0 ))" 1
   step api-health-check-passes "$(health_exit api)" 0
   observe edge-status "$(edge one)"
   observe api-container-health "$(health api)"

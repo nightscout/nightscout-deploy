@@ -90,7 +90,8 @@
         ] + (if std.get(s, 'egressProxy', null) != null then [{ name: 'MULTITENANT_VCPOOL_EGRESS_PROXY', value: s.egressProxy }] else [])
           + (if s.metrics && labEnv == [] then [{ name: 'NS_METRICS', value: 'true' }] else labEnv),
         ports: [{ name: 'int-role', containerPort: $.port }],
-        startupProbe: { httpGet: { path: '/healthz/ready', port: 'int-role' }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 180 },
+        // Startup on /healthz/live, as the other roles (components.libsonnet): a boot waiting for PostgreSQL is not killed.
+        startupProbe: { httpGet: { path: '/healthz/live', port: 'int-role' }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 180 },
         readinessProbe: { httpGet: { path: '/healthz/ready', port: 'int-role' }, periodSeconds: 2, timeoutSeconds: 3, failureThreshold: 30 },
         livenessProbe: { httpGet: { path: '/healthz/live', port: 'int-role' }, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6 },
         securityContext: hardened,
