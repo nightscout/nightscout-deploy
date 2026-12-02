@@ -6,7 +6,7 @@ the status line and the stop conditions in [README.md](README.md).*
 | what was restarted or replaced | what users see | recovery (rehearsed) |
 |---|---|---|
 | one application role | API: requests fail (the edge answers 502 or 504) until it is back. Others: that role's output pauses | start that role again. Nothing else is restarted. Then read every tenant's unfinished-operation count ([role-death-mid-operation.md](role-death-mid-operation.md)) |
-| Vault (restart, or it comes back sealed) | requests that need a key or a token are refused; the roles stay up | unseal (`stack.sh bootstrap` does only that on a completed deployment). No role is restarted |
+| Vault (restart, or it comes back sealed) | requests that need a tenant's Transit key (provisioning, tenant secrets) are refused as unavailable and retryable; tenants already admitted keep serving, as token and credential checks do not call Vault; the roles stay up | unseal (`stack.sh bootstrap` does only that on a completed deployment). No role is restarted |
 | PostgreSQL (restart, or an outage, on the same data) | **every tenant is refused** (the edge answers 503) while PostgreSQL is away and for a few seconds after it is back | with a core that recovers in place (below): none; the roles reconnect by themselves. Verify with a tenant request. With an older core: restart **every** application role, in order: `stack.sh roles-restart` |
 | the host, or any volume | everything is down | whole-deployment recovery from a cold backup: [backup-and-restore.md](backup-and-restore.md), part D |
 
