@@ -15,14 +15,14 @@ function state () {
   put('bootstrap/layout.json', { prefix: 'nsdemo', mount: 'nsdemo_transit' });
   return dir;
 }
-function fakeVault ({ missingPolicy = false } = {}) {
+function fakeVault ({ missingPolicy = false, apiPolicy = 'path "nsdemo_transit/decrypt/tenant-data-*" { capabilities = ["update"] }' } = {}) {
   const calls = [];
   globalThis.fetch = async (url, init) => {
     const resource = new URL(url).pathname.replace(/^\/v1\//, '');
     calls.push({ resource, method: init.method, body: init.body ? JSON.parse(init.body) : undefined });
     if (resource === 'sys/policies/acl/nsdemo_api' && init.method === 'GET') {
       if (missingPolicy) return new Response('{}', { status: 404 });
-      return new Response(JSON.stringify({ data: { policy: 'path "nsdemo_transit/decrypt/tenant-data-*" { capabilities = ["update"] }' } }), { status: 200 });
+      return new Response(JSON.stringify({ data: { policy: apiPolicy } }), { status: 200 });
     }
     return new Response(null, { status: 204 });
   };
@@ -65,6 +65,19 @@ test('a restored copy from another namespace rebinds the role to this namespace'
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'vault-agent/complete.json'), 'utf8')).namespace, 'nightscout-restored');
   assert.strictEqual(fs.statSync(path.join(dir, 'vault-agent/complete.json')).mode & 0o777, 0o600);
   assert.deepStrictEqual(await provision(moved), { state: 'existing-vault-agent-provisioned' });
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a later start rewrites the agent policy from the api policy bootstrap converged, and changes nothing else', async () => {
+  const dir = state();
+  fakeVault();
+  await provision(options(dir));
+  const changed = 'path "nsdemo_transit/decrypt/tenant-data-*" { capabilities = ["update"] }\n# converged';
+  const calls = fakeVault({ apiPolicy: changed });
+  assert.deepStrictEqual(await provision(options(dir)), { state: 'existing-vault-agent-provisioned' });
+  const writes = calls.filter(c => c.method !== 'GET');
+  assert.deepStrictEqual(writes.map(c => c.resource), ['sys/policies/acl/nsdemo_vault_agent']);
+  assert.ok(writes[0].body.policy.startsWith(changed + '\n'), 'built from the current api policy');
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

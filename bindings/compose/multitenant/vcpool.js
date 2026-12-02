@@ -74,24 +74,27 @@ function render ({ output, credentials, l, postgres, write }) {
   return Object.keys(files).length;
 }
 
-// Bootstrap step, fresh and existing paths alike: create any missing vcpool login, apply its grants,
-// and install the Vault policy and token. Idempotent; a no-op without seeded vcpool credentials.
-async function ensure ({ admin, l, credentials, request, rootToken }) {
+// Bootstrap steps, fresh and existing paths alike (bootstrap.js ensureDatabase and converge); no-ops without seeded
+// vcpool credentials. prepare creates any missing login (an existing one keeps its password) and returns the grants,
+// which bootstrap applies with every other grant; vault writes the policy and creates the token only when it is missing.
+async function prepare ({ admin, l, credentials }) {
   const seeded = read(credentials);
-  if (!seeded) return { vcpool: 'not-seeded' };
+  if (!seeded) return { state: 'not-seeded', grants: [] };
   const q = require('./config').quote, r = roles(l);
   for (const kind of KINDS) {
     if ((await admin.query('SELECT 1 FROM pg_roles WHERE rolname=$1', [r[kind]])).rowCount) continue;
     // Hex only (value()), so the literal cannot leave its quotes.
     await admin.query('CREATE ROLE ' + q(r[kind]) + " LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '" + seeded.postgres[kind] + "'");
   }
-  for (const sql of grants(l)) await admin.query(sql);
+  return { state: 'ready', grants: grants(l) };
+}
+async function vault ({ l, credentials, request, rootToken }) {
+  const seeded = read(credentials);
+  if (!seeded) return { vcpool: 'not-seeded' };
   const policy = l.prefix + '_vcpool';
   await request('sys/policies/acl/' + policy, { policy: 'path "' + l.mount + '/decrypt/tenant-data-*" { capabilities = ["update"] }' }, rootToken);
-  let present = true;
-  try { await request('auth/token/lookup', { token: seeded.token }, rootToken); } catch { present = false; }
-  if (!present) await request('auth/token/create', { id: seeded.token, policies: [policy], no_default_policy: true, renewable: true, ttl: '24h' }, rootToken);
-  return { vcpool: 'ready', tokenCreated: !present };
+  const created = await require('./registry-bootstrap').ensureToken({ request, rootToken, id: seeded.token, policy });
+  return { vcpool: 'ready', tokenCreated: created };
 }
 
-module.exports = { KINDS, TOKEN, directory, seed, read, roles, grants, render, ensure };
+module.exports = { KINDS, TOKEN, directory, seed, read, roles, grants, render, prepare, vault };

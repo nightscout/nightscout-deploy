@@ -50,7 +50,6 @@ const role = l => l.prefix + '_migration', schema = l => l.prefix + '_migration'
 
 function grants (l) {
   const ns = l.namespaces, who = role(l);
-  // The load's revocations come first (they clear the archive and storage-keys schemas for this login), then the rest.
   return [
     ...loadGrants(l),
     ...require('../../lib/legacy-move/record-postgres').grants({ namespace: schema(l), writer: who }),
@@ -63,9 +62,7 @@ function grants (l) {
 // The cohort load's target grants (core lib/tenant-archive/import.js, initial mode: COPY into session staging, insert
 // under the tenant binding, the seal lock and sealed days for device status, the clock floor). Same layout rule as
 // core's ordinary-deployment-grants: lean entries and treatments name the storage-keys catalogue, device status its
-// namespace. A deployment provisioned with the earlier restore-mode set loses it here: every privilege this login holds
-// in the archive and storage-keys schemas is revoked before the load set is granted (this login holds nothing else
-// there).
+// namespace. A deployment provisioned with an earlier, wider set loses it on the next start (bootstrap.js resetPrivileges).
 function loadGrants (l) {
   const ns = l.namespaces, who = role(l), keys = ns.storageKeys, q = require('./config').quote;
   const { insertionGrants } = require('../../lib/server/ordinary-deployment-grants');
@@ -74,9 +71,6 @@ function loadGrants (l) {
     : keys && domain === 'devicestatus' ? { storageKeysNamespace: keys } : {};
   const domains = require('../../lib/tenant-archive/format').DOMAINS;
   const sql = [];
-  for (const name of [...new Set([...domains.map(domain => ns[domain]), ...(keys ? [keys] : [])])]) {
-    for (const kind of ['TABLES', 'SEQUENCES', 'FUNCTIONS']) sql.push('REVOKE ALL ON ALL ' + kind + ' IN SCHEMA ' + q(name) + ' FROM ' + q(who));
-  }
   for (const domain of domains) {
     sql.push('GRANT USAGE ON SCHEMA ' + q(ns[domain]) + ' TO ' + q(who));
     let granted;
@@ -111,10 +105,12 @@ function render ({ output, credentials, l, postgres, write }) {
   return 1;
 }
 
-// Fresh and existing paths alike; idempotent. Not seeded: a no-op.
-async function ensure ({ admin, pg, l, credentials, options = {} }) {
+// Fresh and existing paths alike (bootstrap.js ensureDatabase); idempotent. Creates the login when missing (an existing
+// one keeps its password) and its schema, migrates the move record, and returns the grants, which bootstrap applies with
+// every other grant. Not seeded: a no-op.
+async function prepare ({ admin, pg, l, credentials, options = {} }) {
   const password = read(credentials);
-  if (!password) return { migration: 'not-seeded' };
+  if (!password) return { state: 'not-seeded', grants: [] };
   const q = require('./config').quote;
   if (!(await admin.query('SELECT 1 FROM pg_roles WHERE rolname=$1', [role(l)])).rowCount) {
     // Hex only (read()), so the literal cannot leave its quotes.
@@ -123,8 +119,7 @@ async function ensure ({ admin, pg, l, credentials, options = {} }) {
   if (!(await admin.query('SELECT 1 FROM pg_namespace WHERE nspname=$1', [schema(l)])).rowCount) await admin.query('CREATE SCHEMA ' + q(schema(l)));
   await require('../../lib/migrations/postgres').run('up', { direct: true, connectionString: pg.toString(), namespace: schema(l),
     catalogue: require('../../lib/legacy-move/postgres-candidate.json'), statementTimeoutMs: options.migrationStatementTimeoutMs, indexBuildTimeoutMs: options.indexBuildTimeoutMs });
-  for (const sql of grants(l)) await admin.query(sql);
-  return { migration: 'ready' };
+  return { state: 'ready', grants: grants(l) };
 }
 
-module.exports = { NAME, directory, seed, read, role, schema, grants, loadGrants, render, ensure };
+module.exports = { NAME, directory, seed, read, role, schema, grants, loadGrants, render, prepare };

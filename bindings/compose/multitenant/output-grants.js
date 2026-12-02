@@ -25,10 +25,4 @@ function outputGrants({layout,consumer:producer,workColumns,realtimeConsumers=['
   }
  };
 }
-// The migration drops the receipt columns and their column grants. Restored
-// databases also have the UPDATE policy installed by the previous bootstrap.
-async function retireRealtimeReceipt(admin,layout){
- const namespace=require('./config').quote(layout.namespaces.rt_checkpoint);
- await admin.query('DROP POLICY IF EXISTS pgstream_realtime_delivery_update ON '+namespace+'.tenant_consumer_checkpoint');
-}
-module.exports={outputGrants,retireRealtimeReceipt};
+module.exports={outputGrants};

@@ -24,10 +24,10 @@ for (const finishFails of [false, true]) {
       }
       async end() { this.open = false; events.push('close'); }
     }
-    async function finish({admin}) {
+    // The Vault step runs while the admin client is still open (converge); the client closes after it settles.
+    async function finish() {
       events.push('finish-start');
       await setImmediate();
-      await admin.query();
       events.push('finish-settled');
       if (finishFails) throw finishError;
       return {state: 'complete'};
@@ -47,9 +47,13 @@ for (const finishFails of [false, true]) {
       '../../lib/migrations/deployment-verification': {verify: async () => {}},
       '../../lib/server/serve/deployment-settings': {evaluator: () => ({consumer: 'evaluator-fixture'})},
       './credentials': {read: () => ({postgres: {}, vault: {}})},
-      './registry-bootstrap': {finish},
+      './registry-bootstrap': {ensure: finish},
       // vcpool identities (vcpool.js): not seeded in this fixture.
-      './vcpool': {ensure: async ({admin}) => { await admin.query(); events.push('vcpool'); return {vcpool: 'not-seeded'}; }}
+      './vcpool': {prepare: async ({admin}) => { await admin.query(); return {state: 'not-seeded', grants: []}; },
+        vault: async () => { events.push('vcpool'); return {vcpool: 'not-seeded'}; }},
+      // The migration and seal identities: not seeded in this fixture.
+      './migration': {prepare: async () => ({state: 'not-seeded', grants: []})},
+      './seal': {prepare: async () => ({state: 'not-seeded', grants: []})}
     };
     const file = require.resolve('../bootstrap');
     const loaded = new Module(file, module);
@@ -60,7 +64,7 @@ for (const finishFails of [false, true]) {
       output, credentials: '/fixture-credentials', vault: {origin: 'https://fixture.invalid'}, pg: {pathname: '/fixture', toString: () => ''}
     });
     if (finishFails) await assert.rejects(result, error => error === finishError);
-    else assert.equal((await result).state, 'complete');
+    else assert.equal((await result).state, 'synthetic-infrastructure-ready');
     assert.deepEqual(events, finishFails ? ['finish-start', 'finish-settled', 'close'] : ['finish-start', 'finish-settled', 'vcpool', 'close']);
   });
 }

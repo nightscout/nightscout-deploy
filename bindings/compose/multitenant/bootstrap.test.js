@@ -80,7 +80,7 @@ test('restored bootstrap passes the operator timeout to the catalogue migrator',
     throw reachedMigration;
   });
   for(const migrationStatementTimeoutMs of [undefined,300000]){
-    await assert.rejects(bootstrap.bootstrap({output,pg:'synthetic',vault:new URL('https://example.invalid'),migrationStatementTimeoutMs,indexBuildTimeoutMs:179000}),reachedMigration);
+    await assert.rejects(bootstrap.bootstrap({output,pg:new URL('postgres://synthetic:synthetic@postgres/nightscout_compose_test'),vault:new URL('https://example.invalid'),migrationStatementTimeoutMs,indexBuildTimeoutMs:179000}),reachedMigration);
   }
   assert.deepEqual(migrationTimeouts,[[undefined,179000],[300000,179000]]);
   assert.deepEqual(adminTimeouts,[10000,10000]);

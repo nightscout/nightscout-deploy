@@ -3,8 +3,15 @@
 // Vault infrastructure only. Tenant rows and keys are provisioned later through the admin REST
 // API. The role tokens carry the ids seeded before apply (credentials.js), so the documents
 // rendered before apply already name them; nothing is written back for a role to read.
-async function finish ({ request, rootToken, layout: l, tokens }) {
-  await request('sys/mounts/' + l.mount, { type: 'transit' }, rootToken);
+//
+// Fresh seed and every later start alike (bootstrap.js converge): the Transit mount is enabled when missing, every
+// policy is written (an unchanged body changes nothing), and a role token is created only when it is missing, so a
+// start never reissues a running role's token.
+const fail = code => Object.assign(new Error(code), { code });
+async function ensure ({ request, rootToken, layout: l, tokens }) {
+  const mounts = await request('sys/mounts', undefined, rootToken), mount = (mounts.data || mounts)[l.mount + '/'];
+  if (!mount) await request('sys/mounts/' + l.mount, { type: 'transit' }, rootToken);
+  else if (mount.type !== 'transit') throw fail('BOOTSTRAP_VAULT_MOUNT_CHANGED');
   const rule = (route, caps) => 'path "' + l.mount + '/' + route + '" { capabilities = [' + caps.map(cap => '"' + cap + '"').join(',') + '] }';
   // Vault holds per tenant only the data key (decision deployment-signing-secret): every tenant
   // token-signing key is derived in process from the deployment signing secret, so no role holds
@@ -18,9 +25,20 @@ async function finish ({ request, rootToken, layout: l, tokens }) {
   };
   for (const [name, rules] of Object.entries(policies)) {
     await request('sys/policies/acl/' + l.prefix + '_' + name, { policy: rules.join('\n') }, rootToken);
-    // A root caller may choose the token id (Vault auth/token/create `id`).
-    await request('auth/token/create', { id: tokens[name], policies: [l.prefix + '_' + name], no_default_policy: true, renewable: true, ttl: '24h' }, rootToken);
+    await ensureToken({ request, rootToken, id: tokens[name], policy: l.prefix + '_' + name });
   }
   return { state: 'synthetic-infrastructure-ready' };
 }
-module.exports = { finish };
+// A root caller may choose the token id (Vault auth/token/create `id`). Vault refuses the lookup of an unknown id
+// (BOOTSTRAP_VAULT_REFUSED); any other failure stops the bootstrap. True when the token was created.
+async function ensureToken ({ request, rootToken, id, policy }) {
+  try {
+    await request('auth/token/lookup', { token: id }, rootToken);
+    return false;
+  } catch (error) {
+    if (error.code !== 'BOOTSTRAP_VAULT_REFUSED') throw error;
+  }
+  await request('auth/token/create', { id, policies: [policy], no_default_policy: true, renewable: true, ttl: '24h' }, rootToken);
+  return true;
+}
+module.exports = { ensure, ensureToken };

@@ -5,6 +5,25 @@ Platform verification and the tenant floor proofs are retired (decision
 own login cannot bypass row-level security (`/healthz/ready` on the role's private listener).
 Floors are written inside the provisioning, restore and migration transactions.
 
+## What every bootstrap does
+
+A fresh seed and every later bootstrap (a repeat `up`, an upgrade, a restored backup or fixture at
+another core or deploy commit) run the same ensure steps (`bootstrap.js` `converge`), so an
+upgraded deployment ends with the PostgreSQL privileges, row-security policies and Vault mount and
+policies that a fresh seed at the new commit has:
+
+- Missing roles, schemas, the Transit mount and role tokens are created. An existing role keeps its
+  password and an existing Vault token is never reissued, so running roles keep their credentials.
+- Every catalogue is brought forward with migrate up.
+- In one transaction, every privilege, membership and role-scoped policy the deployment's roles
+  (`<prefix>_*`) hold in its schemas is cleared and the whole grant set is applied again, then the
+  trusted-policy check runs. A grant the new commit no longer makes is gone afterwards; running roles
+  never see the gap. The statements wait for table locks (the policies), so a busy deployment may
+  pause briefly.
+- The Vault ACL policies are written again; an unchanged body changes nothing.
+
+A second bootstrap at the same commit changes nothing.
+
 ## Upgrade existing evaluator and realtime recovery state
 
 For an existing ordinary deployment, stop writers and serving roles before the recovery schema
@@ -47,8 +66,8 @@ private credential seed and bootstrap state throughout the upgrade.
 Migration `0004_realtime_receipt_removed` removes the obligation function and
 its checkpoint triggers, the owed index, and the receipt columns with their column
 grants. Use the existing elevated bootstrap connection with authority to drop
-those objects. On an existing database, bootstrap then drops the retired delivery
-UPDATE policy. Fresh bootstrap installs the realtime SELECT grants and policies.
+those objects. Bootstrap then removes the retired delivery UPDATE policy with the other
+privileges it re-applies, and installs the realtime SELECT grants and policies.
 Confirm the new roles pass their private readiness checks.
 
 The migration waits up to five seconds to acquire each required table lock. If it
