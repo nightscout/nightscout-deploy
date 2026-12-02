@@ -75,21 +75,71 @@ const attributes = async (admin, role) => (await admin.query('SELECT rolsuper,ro
 const memberships = async (admin, role) => (await admin.query(`SELECT r.rolname||' inherit='||m.inherit_option||' set='||m.set_option AS membership
   FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid WHERE m.member=$1::regrole::oid ORDER BY 1`, [role])).rows.map(row => row.membership);
 
+// The migration login's privileges in the archive schemas, the storage keys and the clock (core C6(3): the cohort
+// history load's reads and inserts, insertionGrants mode 'load', and the clock floor). Its controller grants (move
+// record, activity ledger, evaluator work, maintenance window) live in other schemas and are not listed here.
+const MIGRATION_LOAD = Object.freeze({
+  'nsdemo_activity.activity': ['SELECT', 'INSERT(tenant_id,doc,id_kind)'],
+  'nsdemo_clock.tenant_write_clock': ['SELECT(tenant_id,last_stamp)', 'UPDATE(last_stamp)'],
+  'nsdemo_devicestatus.devicestatus_days': ['SELECT', 'INSERT(tenant,day,body,ids,identifiers,max_srv_modified,min_srv_modified,count)'],
+  'nsdemo_devicestatus.devicestatus_rows': ['SELECT', 'INSERT(doc,day)'],
+  'nsdemo_devicestatus.tenant_seal_lock': ['SELECT', 'INSERT(tenant_id)', 'UPDATE(tenant_id)'],
+  'nsdemo_entries.entries_rows': ['SELECT', 'INSERT(tenant,object_id,identifier,srv_modified,srv_created,utc_offset,date,sgv,type,direction,device,date_string_offset,sys_time_offset,flags,extras)'],
+  'nsdemo_food.food': ['SELECT', 'INSERT(tenant_id,id_kind,doc)'],
+  'nsdemo_profile.profile': ['SELECT', 'INSERT(tenant_id,id_kind,doc)'],
+  'nsdemo_storage_keys.schema_migrations': ['SELECT'],
+  'nsdemo_storage_keys.storage_labels': ['SELECT', 'INSERT(tenant_id,kind,value)'],
+  'nsdemo_storage_keys.storage_tenant_keys': ['SELECT', 'INSERT(tenant_id)'],
+  'nsdemo_treatments.treatments_rows': ['SELECT', 'INSERT(tenant,object_id,identifier,srv_modified,srv_created,utc_offset,entered_by,event_type,insulin,carbs,duration,rate,absolute,created_ms,flags,extras)'],
+  'function nsdemo_devicestatus.clinical_instant_ms(jsonb)': ['EXECUTE'],
+  'function nsdemo_devicestatus.devicestatus_day_of(jsonb)': ['EXECUTE'],
+  'function nsdemo_entries.entries_lean_instant_ms(jsonb)': ['EXECUTE'],
+  'function nsdemo_entries.entries_lean_iso_ms(bigint)': ['EXECUTE'],
+  'function nsdemo_entries.entries_lean_labels_valid(integer,integer,integer)': ['EXECUTE'],
+  'function nsdemo_storage_keys.ensure_storage_tenant_key()': ['EXECUTE'],
+  'function nsdemo_storage_keys.intern_storage_label(text,text)': ['EXECUTE'],
+  'function nsdemo_storage_keys.storage_label(text,integer)': ['EXECUTE'],
+  'function nsdemo_storage_keys.storage_tenant_key()': ['EXECUTE'],
+  'function nsdemo_treatments.treatments_lean_instant_ms(jsonb)': ['EXECUTE'],
+  'function nsdemo_treatments.treatments_lean_iso_ms(bigint)': ['EXECUTE'],
+  'function nsdemo_treatments.treatments_lean_labels_valid(integer,integer)': ['EXECUTE'],
+  'schema nsdemo_activity': ['USAGE'],
+  'schema nsdemo_clock': ['USAGE'],
+  'schema nsdemo_devicestatus': ['USAGE'],
+  'schema nsdemo_entries': ['USAGE'],
+  'schema nsdemo_food': ['USAGE'],
+  'schema nsdemo_profile': ['USAGE'],
+  'schema nsdemo_storage_keys': ['USAGE'],
+  'schema nsdemo_treatments': ['USAGE']
+});
+const LOAD_SCHEMAS = ['entries', 'treatments', 'devicestatus', 'profile', 'food', 'activity', 'storage_keys', 'clock'].map(kind => 'nsdemo_' + kind);
+const inSchemas = (held, schemas) => Object.fromEntries(Object.entries(held).filter(([key]) => schemas.includes(key.replace(/^(schema|function) /, '').split('.')[0])));
+
 // The privilege test: throws on the first property that does not hold.
 async function assertPrivileges (admin, l, { loginRoles }) {
   const r = seal.roles(l);
-  // C6(1) and C6(3): no serving login and no migration login is a member of the table-owner role, directly or through another role.
-  const members = (await admin.query(`SELECT r.rolname FROM pg_roles r WHERE r.rolname<>$1 AND NOT r.rolsuper AND pg_has_role(r.oid, $1::regrole::oid, 'MEMBER') ORDER BY 1`, [l.owner])).rows.map(row => row.rolname);
-  assert.deepEqual(members, [r.seal_owner], 'members of the table-owner role');
+  const membersOf = async owner => (await admin.query(`SELECT r.rolname FROM pg_roles r WHERE r.rolname<>$1 AND NOT r.rolsuper AND pg_has_role(r.oid, $1::regrole::oid, 'MEMBER') ORDER BY 1`, [owner])).rows.map(row => row.rolname);
+  // C6(1) and C6(3): no serving login, no migration login and (as amended 2026-12-01) no seal login is a member of the
+  // table-owner role, directly or through another role; only the seal owner is a member of the device-status owner role.
+  assert.deepEqual(await membersOf(l.owner), [], 'members of the table-owner role');
+  assert.deepEqual(await membersOf(l.devicestatusOwner), [r.seal_owner], 'members of the device-status owner role');
+  // The device-status owner owns every device-status table, view, day partition and function, and nothing else.
+  const dsOwned = (await admin.query(`SELECT n.nspname AS schema, count(*)::int AS n FROM (SELECT relnamespace AS ns FROM pg_class WHERE relowner=$1::regrole::oid AND relkind IN ('r','p','v')
+      UNION ALL SELECT pronamespace FROM pg_proc WHERE proowner=$1::regrole::oid) o JOIN pg_namespace n ON n.oid=o.ns GROUP BY 1 ORDER BY 1`, [l.devicestatusOwner])).rows;
+  assert.deepEqual(dsOwned.map(row => row.schema), [l.namespaces.devicestatus], 'schemas with objects of the device-status owner');
+  const others = (await admin.query(`SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relkind IN ('r','p','v') AND c.relowner<>$2::regrole::oid
+      UNION ALL SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=$1 AND p.proowner<>$2::regrole::oid ORDER BY 1`, [l.namespaces.devicestatus, l.devicestatusOwner])).rows;
+  assert.deepEqual(others, [], 'device-status objects of another owner');
   for (const role of loginRoles) {
     const a = await attributes(admin, role);
     assert.ok(!a.rolsuper && !a.rolbypassrls && !a.rolcreaterole && !a.rolcreatedb && !a.rolreplication, role + ' attributes');
   }
-  // The seal owner: a login, bypass only as measured, membership in the owner role with no SET, nothing granted directly.
+  // The seal owner: a login, bypass only as measured, membership in the device-status owner role (SET for the hand-over
+  // of a new day partition), nothing granted directly.
   assert.deepEqual(await attributes(admin, r.seal_owner), { rolsuper: false, rolinherit: true, rolcreaterole: false, rolcreatedb: false, rolcanlogin: true,
     rolreplication: false, rolbypassrls: seal.SEAL_OWNER_ATTRIBUTES.bypassrls });
-  assert.deepEqual(await memberships(admin, r.seal_owner), [l.owner + ' inherit=true set=false']);
-  // Its effective table rights are the owner role's (every table that role owns); a grant made to the login itself would be anything else.
+  assert.deepEqual(await memberships(admin, r.seal_owner), [l.devicestatusOwner + ' inherit=true set=true']);
+  // Its effective table rights are the device-status owner's; a grant made to the login itself would be anything else.
   assert.deepEqual(await directGrants(admin, r.seal_owner), [], 'direct grants of the seal owner');
   // The seal operator: tenant-bound, no membership, exactly the listed privileges.
   assert.deepEqual(await attributes(admin, r.seal_operator), { rolsuper: false, rolinherit: true, rolcreaterole: false, rolcreatedb: false, rolcanlogin: true,
@@ -98,6 +148,13 @@ async function assertPrivileges (admin, l, { loginRoles }) {
   const operator = await inventory(admin, r.seal_operator);
   for (const key of Object.keys(operator)) if (key.startsWith('database ')) delete operator[key];
   assert.deepEqual(operator, OPERATOR, 'privileges of the seal operator');
+  // The migration login: exactly the load set in the archive schemas, the storage keys and the clock.
+  assert.deepEqual(await memberships(admin, migration.role(l)), []);
+  const loadHeld = inSchemas(await inventory(admin, migration.role(l)), LOAD_SCHEMAS);
+  assert.deepEqual(loadHeld, MIGRATION_LOAD, 'privileges of the migration login in the load schemas');
+  // Sequences are outside the inventory: nextval on the device-status resend order, and no setval.
+  assert.deepEqual((await admin.query(`SELECT has_sequence_privilege($1,$2,'USAGE') AS usage, has_sequence_privilege($1,$2,'UPDATE') AS setval`,
+    [migration.role(l), l.namespaces.devicestatus + '.devicestatus_rows_resend_order_seq'])).rows[0], { usage: true, setval: false }, 'migration login sequence');
 }
 
 test('seal logins on a real PostgreSQL', { skip: !adminUrl && 'NS_SEAL_TEST_PG_ADMIN_URL not set', timeout: 300000 }, async t => {
@@ -151,6 +208,70 @@ test('seal logins on a real PostgreSQL', { skip: !adminUrl && 'NS_SEAL_TEST_PG_A
       await break_('GRANT ' + q(l.roles.api) + ' TO ' + q(r.seal_operator), 'REVOKE ' + q(l.roles.api) + ' FROM ' + q(r.seal_operator));
       await break_('ALTER ROLE ' + q(r.seal_operator) + ' BYPASSRLS', 'ALTER ROLE ' + q(r.seal_operator) + ' NOBYPASSRLS');
       await break_('GRANT SELECT ON ' + q(l.namespaces.entries) + '.schema_migrations TO ' + q(r.seal_owner), 'REVOKE SELECT ON ' + q(l.namespaces.entries) + '.schema_migrations FROM ' + q(r.seal_owner));
+      // The seal owner's earlier membership (deploy 6acaf67), and a device-status table left with the table-owner role.
+      await break_('GRANT ' + q(l.owner) + ' TO ' + q(r.seal_owner), 'REVOKE ' + q(l.owner) + ' FROM ' + q(r.seal_owner));
+      await break_('ALTER TABLE ' + q(l.namespaces.devicestatus) + '.devicestatus_days OWNER TO ' + q(l.owner), 'ALTER TABLE ' + q(l.namespaces.devicestatus) + '.devicestatus_days OWNER TO ' + q(l.devicestatusOwner));
+      // A migration login that can still delete a sealed day.
+      await break_('GRANT DELETE ON ' + q(l.namespaces.devicestatus) + '.devicestatus_days TO ' + q(migration.role(l)), 'REVOKE DELETE ON ' + q(l.namespaces.devicestatus) + '.devicestatus_days FROM ' + q(migration.role(l)));
+      await assertPrivileges(admin, l, { loginRoles });
+    });
+
+    // Red controls (C7(4)) for the two narrowings, each the old grant set against the new: the old set passes a statement
+    // the new one refuses. Run as the logins themselves, with the rendered credentials.
+    // 'ok', 'denied' (42501 permission denied), or the SQLSTATE and message of any other outcome. The seal owner reads
+    // as the job does (row_security off); the migration login under its tenant binding.
+    const asLogin = async (uri, statements, { rowSecurityOff = false } = {}) => {
+      const c = new Client({ connectionString: uri }); await c.connect();
+      const out = [];
+      try {
+        await c.query('BEGIN');
+        if (rowSecurityOff) await c.query('SET LOCAL row_security = off');
+        await c.query("SELECT set_config('app.current_tenant_id',$1,true)", [T[0]]);
+        for (const sql of statements) {
+          await c.query('SAVEPOINT p');
+          try { await c.query(sql); out.push('ok'); await c.query('RELEASE SAVEPOINT p'); } catch (error) {
+            out.push(error.code === '42501' && /^permission denied/.test(error.message) ? 'denied' : error.code + ' ' + error.message);
+            await c.query('ROLLBACK TO SAVEPOINT p');
+          }
+        }
+      } finally { await c.query('ROLLBACK').catch(() => {}); await c.end(); }
+      return out;
+    };
+    const ownerUri = () => fs.readFileSync(path.join(output, 'seal', 'ns_devicestatus_seal_owner_uri'), 'utf8').trim();
+
+    await t.test('red control, seal owner: the earlier membership reads catalogue tables outside device status; the narrowed one is refused', async () => {
+      const reads = ['SELECT count(*) FROM ' + q(l.namespaces.secrets) + '.secret_records', 'SELECT count(*) FROM ' + q(l.namespaces.entries) + '.entries_rows',
+        'SELECT count(*) FROM ' + q(l.namespaces.authorization) + '.tenant_authorization_subjects'];
+      assert.deepEqual(await asLogin(ownerUri(), reads, { rowSecurityOff: true }), ['denied', 'denied', 'denied'], 'narrowed');
+      await admin.query('GRANT ' + q(l.owner) + ' TO ' + q(r.seal_owner) + ' WITH INHERIT TRUE, SET FALSE');
+      try { assert.deepEqual(await asLogin(ownerUri(), reads, { rowSecurityOff: true }), ['ok', 'ok', 'ok'], 'earlier membership'); }
+      finally { await admin.query('REVOKE ' + q(l.owner) + ' FROM ' + q(r.seal_owner)); }
+      // Its own reach is unchanged: the device-status rows, the day table and the storage-keys map the due list joins.
+      assert.deepEqual(await asLogin(ownerUri(), ['SELECT count(*) FROM ' + q(l.namespaces.devicestatus) + '.devicestatus_rows',
+        'SELECT count(*) FROM ' + q(l.namespaces.devicestatus) + '.devicestatus_days', 'SELECT count(*) FROM ' + q(l.namespaces.storageKeys) + '.storage_tenant_keys'], { rowSecurityOff: true }), ['ok', 'ok', 'ok']);
+    });
+
+    await t.test('red control, migration login: the earlier restore-mode set updates and deletes; re-provisioning narrows it to the load set', async () => {
+      const migrationUri = () => { const u = new URL(pg.toString()); u.username = migration.role(l); u.password = migration.read(creds); return u.toString(); };
+      const n = l.namespaces;
+      const writes = ['DELETE FROM ' + q(n.devicestatus) + '.devicestatus_days WHERE false', 'UPDATE ' + q(n.entries) + '.entries_rows SET sgv=sgv WHERE false',
+        'DELETE FROM ' + q(n.profile) + '.profile WHERE false', 'SELECT 1 FROM ' + q(n.devicestatus) + '.devicestatus LIMIT 0'];
+      assert.deepEqual(await asLogin(migrationUri(), writes), ['denied', 'denied', 'denied', 'denied'], 'narrowed');
+      // The earlier set as deploy c021212 granted it: core's restore-mode insertion grants on the archive domains.
+      const { insertionGrants } = require('../../lib/server/ordinary-deployment-grants');
+      try {
+        for (const domain of require('../../lib/tenant-archive/format').DOMAINS) {
+          for (const sql of insertionGrants({ namespace: n[domain], domain, role: migration.role(l), mode: 'restore', ...(['entries', 'treatments'].includes(domain)
+            ? { storageKeysNamespace: n.storageKeys, catalogue: require('../../lib/storage/lean-storage-keys').domainCatalogue(domain) }
+            : domain === 'devicestatus' ? { storageKeysNamespace: n.storageKeys } : {}) })) await admin.query(sql);
+        }
+        assert.deepEqual(await asLogin(migrationUri(), writes), ['ok', 'ok', 'ok', 'ok'], 'earlier restore-mode set');
+        await assert.rejects(assertPrivileges(admin, l, { loginRoles }), /migration login/);
+      } finally {
+        // An existing deployment re-provisioned (bootstrap's existing path runs migration.ensure): the earlier set is revoked.
+        assert.deepEqual(await migration.ensure({ admin, pg, l, credentials: creds, options: {} }), { migration: 'ready' });
+      }
+      assert.deepEqual(await asLogin(migrationUri(), writes), ['denied', 'denied', 'denied', 'denied'], 're-provisioned');
       await assertPrivileges(admin, l, { loginRoles });
     });
 
@@ -187,10 +308,10 @@ test('seal logins on a real PostgreSQL', { skip: !adminUrl && 'NS_SEAL_TEST_PG_A
       assert.deepEqual([line.failed, line.suspended, line.nextDayPartition, line.tenants, line.sealed, line.sealedTenantDays], [[], [], true, T.length, oldRows, T.length * 3]);
       assert.equal(await count('SELECT count(*) n FROM ' + q(l.namespaces.devicestatus) + '.devicestatus_days'), T.length * 3);
       assert.equal(await count('SELECT count(*) n FROM ' + q(l.namespaces.devicestatus) + '.devicestatus_rows'), rows - oldRows);
-      // Day partitions belong to the seal owner and the table-owner role keeps the parent.
+      // Day partitions the job made belong to the device-status owner role, as the parent does (C6(3)).
       const owners = (await admin.query(`SELECT DISTINCT pg_get_userbyid(c.relowner) AS owner FROM pg_inherits i JOIN pg_class c ON c.oid=i.inhrelid
         WHERE i.inhparent=to_regclass($1) AND c.relname ~ '^devicestatus_rows_[0-9]{8}$'`, [l.namespaces.devicestatus + '.devicestatus_rows'])).rows.map(row => row.owner);
-      assert.deepEqual(owners, [r.seal_owner]);
+      assert.deepEqual(owners, [l.devicestatusOwner]);
       await require('../../lib/storage/postgres-relation-inventory').assertRelationInventory(admin, { namespace: l.namespaces.devicestatus, tables: ['devicestatus'],
         sealedDeviceStatus: true, fail: (reason, name) => new Error(reason + ' ' + name) });
       // A repeat run has nothing left to seal and still succeeds.
@@ -211,6 +332,17 @@ test('seal logins on a real PostgreSQL', { skip: !adminUrl && 'NS_SEAL_TEST_PG_A
       assert.equal(await count('SELECT count(*) n FROM ' + q(l.namespaces.devicestatus) + '.devicestatus_rows'), T.length * 2 * PER_DAY);
       assert.equal(await count('SELECT count(*) n FROM ' + q(l.namespaces.devicestatus) + '.devicestatus_days'), T.length * 3);
       for (const day of result.dropped) assert.equal(await count("SELECT count(*) n FROM pg_class WHERE relname='devicestatus_rows_" + day.replace(/-/g, '') + "'"), 0, day);
+    });
+
+    await t.test('a day partition made by a restore (the restoring superuser) or by the earlier seal owner is handed to the device-status owner on the existing path', async () => {
+      const ns = q(l.namespaces.devicestatus);
+      await admin.query('CREATE TABLE ' + ns + ".devicestatus_rows_20991231 PARTITION OF " + ns + ".devicestatus_rows FOR VALUES FROM ('2099-12-31') TO ('2100-01-01')");
+      await assert.rejects(assertPrivileges(admin, l, { loginRoles }), /device-status objects of another owner/);
+      // bootstrap.js's existing path (a restored fixture brought forward) runs migrate with fresh = false.
+      await bootstrap.migrate(admin, pg, l, plan.catalogues(), false, {});
+      await assertPrivileges(admin, l, { loginRoles });
+      assert.equal((await admin.query("SELECT pg_get_userbyid(relowner) AS o FROM pg_class WHERE oid=to_regclass($1)", [l.namespaces.devicestatus + '.devicestatus_rows_20991231'])).rows[0].o, l.devicestatusOwner);
+      await admin.query('DROP TABLE ' + ns + '.devicestatus_rows_20991231');
     });
   } finally {
     await admin.end().catch(() => {});

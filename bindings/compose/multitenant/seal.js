@@ -6,9 +6,15 @@
 // names them. Only the seal job (Compose: the devicestatus-seal service; Kubernetes: the
 // devicestatus-seal CronJob) holds their credentials.
 //
-//   <prefix>_seal_owner     LOGIN, a member of the table-owner role <prefix>_owner, and nothing else. It runs
-//                           the day-partition DDL (CREATE, ATTACH, DETACH, DROP) and the emptiness and due
-//                           reads that precede them. NS_DEVICESTATUS_SEAL_OWNER_URI.
+//   <prefix>_seal_owner     LOGIN, a member of the device-status owner role <prefix>_devicestatus_owner only (core
+//                           C6(3) as amended 2026-12-01; bootstrap.js migrate hands every device-status table, view,
+//                           day partition and function to that role), and nothing granted to the login itself. It runs
+//                           the day-partition DDL (CREATE, ATTACH, DETACH, DROP) and the emptiness and due reads that
+//                           precede them, and hands each new day partition to the device-status owner (core
+//                           seal-devicestatus.js; ALTER ... OWNER needs SET on that role). The device-status owner also
+//                           reads the storage-keys map (tenant_id, tenant_key) for the due list. A deployment provisioned
+//                           with the earlier membership in the table-owner role <prefix>_owner loses it here.
+//                           NS_DEVICESTATUS_SEAL_OWNER_URI.
 //   <prefix>_seal_operator  LOGIN, tenant-bound: the device-status serving grants and the one lifecycle read
 //                           the generation fence needs (a tenant's window row). It
 //                           folds days under the tenant's seal lock. NS_DEVICESTATUS_SEAL_URI.
@@ -63,8 +69,13 @@ const roles = l => Object.fromEntries(KINDS.map(kind => [kind, l.prefix + '_' + 
 function grants (l) {
   const q = require('./config').quote, ns = l.namespaces, r = roles(l), who = q(r.seal_operator), sql = [];
   const keys = ns.storageKeys;
-  // Owner: membership in the table-owner role, nothing else (no SET: it never assumes the role).
-  sql.push('GRANT ' + q(l.owner) + ' TO ' + q(r.seal_owner) + ' WITH INHERIT TRUE, SET FALSE');
+  // Owner: membership in the device-status owner role only; SET for the ALTER ... OWNER of a new day partition. The
+  // earlier membership in the table-owner role (deploy 6acaf67) is revoked.
+  sql.push('REVOKE ' + q(l.owner) + ' FROM ' + q(r.seal_owner));
+  sql.push('GRANT ' + q(l.devicestatusOwner) + ' TO ' + q(r.seal_owner) + ' WITH INHERIT TRUE, SET TRUE');
+  // The due list joins hot rows to the storage-keys map (core seal-devicestatus.js dueTenants).
+  sql.push('GRANT USAGE ON SCHEMA ' + q(keys) + ' TO ' + q(l.devicestatusOwner),
+    'GRANT SELECT (tenant_id,tenant_key) ON ' + q(keys) + '.storage_tenant_keys TO ' + q(l.devicestatusOwner));
   // Operator: the device-status serving grants as the api holds them (core insertionGrants, serving mode) ...
   sql.push('GRANT USAGE ON SCHEMA ' + q(ns.devicestatus) + ' TO ' + who, 'GRANT USAGE ON SCHEMA ' + q(keys) + ' TO ' + who);
   sql.push(...require('../../lib/server/ordinary-deployment-grants').insertionGrants({ namespace: ns.devicestatus, domain: 'devicestatus',

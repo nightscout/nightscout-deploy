@@ -59,7 +59,8 @@ function layout(prefix = 'nsdemo', env = process.env) {
   // Core deployment-settings.layout applies the same checks to the serving roles' value.
   if (Object.values(namespaces).includes(keys)) throw new TypeError('NS_STORAGE_KEYS_NAMESPACE must identify a separate schema');
   namespaces.storageKeys = keys;
-  return {prefix,owner:prefix+'_owner',managementAuthorityOwner:prefix+'_management_authority',namespaces,
+  // devicestatusOwner: the device-status catalogue's own owner role (core C6(3), seal job, amended 2026-12-01).
+  return {prefix,owner:prefix+'_owner',devicestatusOwner:prefix+'_devicestatus_owner',managementAuthorityOwner:prefix+'_management_authority',namespaces,
     roles:Object.fromEntries(names.map(name=>[name,prefix+'_'+name])),mount:prefix+'_transit'};
 }
 const { insertionGrants, grants } = require('../../lib/server/ordinary-deployment-grants');

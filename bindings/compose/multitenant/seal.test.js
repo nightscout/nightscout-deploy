@@ -88,11 +88,16 @@ test('ensure creates both logins with the measured attributes and issues only th
     assert.equal(creates.length, 2);
     assert.match(creates[0], /^CREATE ROLE "nsdemo_seal_owner" LOGIN BYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '[a-f0-9]{64}'$/);
     assert.match(creates[1], /^CREATE ROLE "nsdemo_seal_operator" LOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '[a-f0-9]{64}'$/);
-    assert.ok(log.includes('GRANT "nsdemo_owner" TO "nsdemo_seal_owner" WITH INHERIT TRUE, SET FALSE'));
+    // C6(3) as amended: the owner login leaves the table-owner role and joins the device-status owner role only.
+    assert.ok(log.includes('REVOKE "nsdemo_owner" FROM "nsdemo_seal_owner"'));
     const granted = log.filter(sql => /^GRANT/.test(sql));
-    // The owner login's one statement is the membership; every other grant names the operator.
-    assert.deepEqual(granted.filter(sql => /nsdemo_seal_owner/.test(sql)), ['GRANT "nsdemo_owner" TO "nsdemo_seal_owner" WITH INHERIT TRUE, SET FALSE']);
-    for (const sql of granted.filter(sql => !/nsdemo_seal_owner/.test(sql))) assert.match(sql, /TO "nsdemo_seal_operator"$/);
+    // The owner login's one grant is the membership; the device-status owner reads the storage-keys map; every other
+    // grant names the operator.
+    assert.deepEqual(granted.filter(sql => /nsdemo_seal_owner/.test(sql)), ['GRANT "nsdemo_devicestatus_owner" TO "nsdemo_seal_owner" WITH INHERIT TRUE, SET TRUE']);
+    assert.deepEqual(granted.filter(sql => /TO "nsdemo_devicestatus_owner"$/.test(sql)), ['GRANT USAGE ON SCHEMA "nsdemo_storage_keys" TO "nsdemo_devicestatus_owner"',
+      'GRANT SELECT (tenant_id,tenant_key) ON "nsdemo_storage_keys".storage_tenant_keys TO "nsdemo_devicestatus_owner"']);
+    assert.ok(!granted.some(sql => /"nsdemo_owner"/.test(sql)), 'no grant names the table-owner role');
+    for (const sql of granted.filter(sql => !/nsdemo_seal_owner|TO "nsdemo_devicestatus_owner"$/.test(sql))) assert.match(sql, /TO "nsdemo_seal_operator"$/);
     // No role gains membership in the owner role but the seal owner; the operator is never granted a role.
     assert.ok(!granted.some(sql => /^GRANT "[a-z_]+" TO "nsdemo_seal_operator"/.test(sql)));
     // A repeat creates nothing and issues the same grants.
