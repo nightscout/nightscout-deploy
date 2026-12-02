@@ -425,6 +425,40 @@ Job's `vault-kubernetes-auth` step rebinds the Vault Kubernetes auth role when t
 record names another namespace. `fixture.volumes(...)` renders the empty claims for the run
 that seeds a fixture.
 
+### Cold whole-deployment backup and restore
+
+`scripts/cold-backup.js` runs the procedure above for a whole deployment, with the contract of the
+Compose drills `operator/drills/backup.sh` and `restore-deployment.sh`. Both commands take the
+operator's private binding inputs (`storage: {mode: 'existing-claim', claims: {postgres, vault,
+provisionState}}`) and an explicit `NS_KUBE_CONTEXT`.
+
+```bash
+NS_KUBE_CONTEXT=<ctx> scripts/cold-backup.js backup <inputs.json> <new-absolute-directory> <snapshot-class>
+NS_KUBE_CONTEXT=<ctx> scripts/cold-backup.js restore <backup-directory> <inputs.json>
+```
+
+Before `backup`, stop the deployment: scale every Deployment and StatefulSet to zero, suspend the
+CronJobs and wait for their Pods to end. `backup` refuses otherwise
+(`BACKUP_REQUIRES_STOPPED_DEPLOYMENT`). It snapshots the three claims as one unit, sets their
+contents to `Retain`, reads the PostgreSQL major version and data-checksum setting with a short
+read-only Pod, and writes the deployment Secrets (`ns-config-*`, `ns-credentials-*`,
+`ns-postgres-password`, `ns-ca`, `ns-vault-tls`, `ns-signing-secret`) and `manifest.json`
+(commits, images, snapshot handles and sizes, file digests and the manifest's own digest) into a
+new 0700 directory. That directory is as sensitive as the deployment. The primer results are not
+part of a deployment backup.
+
+`restore` takes an empty namespace owned by the inputs' run id, the same source commit, image
+deploy commit and images, and an unedited backup. Run it after creating the Namespace and before
+applying anything else. It creates the Secrets, the `Retain` contents, the VolumeSnapshots and the
+claims, waits for the claims to bind and starts nothing. Then apply the binding as usual: the
+provision Job unseals Vault, migrates and rebinds Vault Kubernetes auth; the roles start after it.
+Every tenant returns to the backup instant. A Secret other than the backup's (for example another
+`ns-signing-secret`) leaves token issuance failing (`SIGNING_KEY_MISMATCH`, answered as 503).
+
+To retire a backup, set the contents named in its manifest (`snapshots.parts.*.content`) to
+`deletionPolicy: Delete` and delete them. A restored namespace's own contents are `Retain`, so
+deleting that namespace and its contents never deletes the backup.
+
 Only use this path with operator-approved storage allocation. Existing-capacity disposable
 runs seed and prime through the run controller on each run. The binding never installs a CSI
 controller or creates snapshots during ordinary startup.
