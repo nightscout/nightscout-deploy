@@ -228,12 +228,13 @@ service credentials for deployment trust acceptance.
 ## Tenant-local restore demonstration
 
 `demo.sh demo` exercises the actual REST and lifecycle/controller modules. The
-intended observation is: capture A, alter A, restore A through the participating
-services, observe B completing an independent write while A is held, and verify
-restored A plus forward history corrections without changing B's prior state.
-The operator must retain the actual source's transaction, authority and clock
-checks. An uncertain outcome or missing participant must refuse; do not clear
-maintenance state or force reopening to make the demonstration finish.
+intended observation is: capture A, alter A, restore A through the restore
+operator (no serving role takes part, core C6(5)), observe B completing an
+independent write while A is held, and verify restored A plus forward history
+corrections without changing B's prior state. The operator must retain the
+actual source's transaction, authority and clock checks. An uncertain outcome
+must refuse; do not clear maintenance state or force reopening to make the
+demonstration finish.
 
 See the canonical [failure recovery and shared-role restart boundary](../../docs/tenant-operation-cohort.md#failure-recovery-and-shared-role-restart-boundary).
 B's continued work during a restore on a running cohort does not establish

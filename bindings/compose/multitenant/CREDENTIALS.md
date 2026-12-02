@@ -110,10 +110,11 @@ its private TLS key. Private sockets under `/run/ns-ipc` require a real 0700
 same-UID directory; socket files use the product transport's private permissions.
 A configured participant endpoint is not a substitute for filesystem isolation.
 
-The demo participant roster is fixed. Restart/lost acknowledgement keeps tenant A
-closed until the actual restore protocol permits reactivation. Advisory locks and
-the backend census cover participating processes; they do not authenticate or
-exclude arbitrary raw clients holding a stolen database credential. The demo
+A restore waits on no serving role (core C6(5)): the persisted suspended window
+holds tenant A closed until the restore activates it or an operator resumes it.
+Advisory locks and the generation fence order writers that go through Nightscout;
+they do not authenticate or exclude arbitrary raw clients holding a stolen
+database credential. The demo
 must not expose PostgreSQL, Vault, private control sockets or administrator
 credentials through nginx.
 
