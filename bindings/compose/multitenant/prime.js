@@ -84,16 +84,32 @@ function privateWrite(file, value) {
   const parent = fs.openSync(path.dirname(file), 'r');
   try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
 }
-// One primer per state directory: two writers would lose roster rows.
+// One primer per state directory: two writers would lose roster rows. The owner refreshes the lock's
+// modification time while it runs. A primer killed mid-run (its container removed, so no pid can be
+// checked) leaves a lock nobody refreshes; a later primer waits until the lock is older than
+// lockTiming.staleMs and takes it over, so the retry of a request whose reply was lost is not refused.
+const lockTiming = { staleMs: 10000, refreshMs: 2000 };
 async function withPrimerLock(directory, work) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const lock = path.join(directory, 'prime.lock'), nonce = crypto.randomUUID();
   let fd;
-  try { fd = fs.openSync(lock, 'wx', 0o600); }
-  catch (error) { if (error.code === 'EEXIST') throw fail('PRIMER_STATE_IN_USE'); throw error; }
+  for (const deadline = Date.now() + lockTiming.staleMs + 2000; ; ) {
+    try { fd = fs.openSync(lock, 'wx', 0o600); break; }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      let age;
+      try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch (gone) { if (gone.code === 'ENOENT') continue; throw gone; }
+      if (age > lockTiming.staleMs) { try { fs.unlinkSync(lock); } catch (gone) { if (gone.code !== 'ENOENT') throw gone; } continue; }
+      if (Date.now() > deadline) throw fail('PRIMER_STATE_IN_USE');
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+  }
   fs.writeFileSync(fd, JSON.stringify({ version: 1, pid: process.pid, nonce }) + '\n'); fs.closeSync(fd);
+  const refresh = setInterval(() => { try { const now = new Date(); fs.utimesSync(lock, now, now); } catch (_) { /* the check below reports a lost lock */ } }, lockTiming.refreshMs);
+  refresh.unref();
   try { return await work(); }
   finally {
+    clearInterval(refresh);
     const owner = JSON.parse(fs.readFileSync(lock, 'utf8'));
     if (owner.nonce !== nonce || owner.pid !== process.pid) throw fail('PRIMER_STATE_LOCK_CHANGED');
     fs.unlinkSync(lock);
@@ -237,4 +253,4 @@ async function main() {
   } finally { process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', terminate); }
 }
 if (require.main === module) main().catch(error => { console.error(JSON.stringify(diagnostic(error))); process.exitCode = 1; });
-module.exports = { diagnostic, connectionFailure, load, request, bootstrapFor, provision, prime, add, privateWrite, primeOptions, parsePrimeOptions, readRoster, BATCH, ATTEMPTS, RETRYABLE };
+module.exports = { lockTiming, diagnostic, connectionFailure, load, request, bootstrapFor, provision, prime, add, privateWrite, primeOptions, parsePrimeOptions, readRoster, BATCH, ATTEMPTS, RETRYABLE };

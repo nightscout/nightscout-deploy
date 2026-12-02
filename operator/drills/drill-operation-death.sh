@@ -53,9 +53,12 @@ provision-lost-acknowledgement|provision-admin-death)
   step no-half-admitted-tenant "$(incomplete "$prefix")" 0
   step root-custody-received "$(custody "$prefix")" 0
   printf '{"drill":"%s","step":"admitted-without-custody","observed":%s}\n' "$drill" "$committed"
-  # The allowed retry: the same request, same ids. It must not issue a second root secret.
-  retry=$(client pv-op2 deploy/multitenant/prime.js add 2>&1 | field error || true)
-  step retry-refuses-missing-custody "\"$retry\"" '"PRIMER_CREDENTIAL_NOT_RETURNED"'
+  # The allowed retry: the same request, same ids (the tenant id is the idempotency key). The killed
+  # client left its roster lock; the retry takes it over once it is stale. Tenants already admitted are
+  # answered `existing` with a data JWT and are saved from it; no second root secret is issued.
+  retry=$(client pv-op2 deploy/multitenant/prime.js add 2>&1 | field state || true)
+  step retry-completes "\"$retry\"" '"synthetic-tenants-usable"'
+  step roster-holds-every-requested-tenant "$(node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).tenants.filter(t=>t.id.startsWith(process.argv[2]));process.stdout.write(String(r.filter(t=>t.jwt&&!t.rootSecret).length))' "$state/primer/tenants.json" "$prefix")" "$count"
   step all-requested-admitted-after-retry "$(registry_count "$prefix")" "$count"
   step no-half-admitted-tenant-after-retry "$(incomplete "$prefix")" 0
   step custody-only-for-tenants-created-by-retry "$(custody "$prefix")" $((count - committed))
