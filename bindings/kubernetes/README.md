@@ -78,18 +78,21 @@ refuses the render and names the smallest target that fits (`ceil(tenantCount / 
 tenants). The target comes from the capacity runs (the evaluator stage's level, C5(3) and C5(7)); the
 binding has no default for it. A roster change that moves the derived K is a K change: see "Changing K" below. The render inventory reports the resolved `slices`.
 
-**K per tier** (maintainer rulings 2026-12-02, alignment execution log `6af8c1b3e0` item 3 and `82ea55e93f`;
-provisional, refitted from the first operator's observed per-slice use). The `1k` and `3k` `postgresSizing` tiers
-also carry the application K, sized on g-8vcpu-32gb application nodes for the slower Xeon 8168 a DigitalOcean g-
-pool may draw: 1k evaluator K 2, realtime K 1; 3k evaluator K 6, realtime K 3. Both roles are sized by T1 at
-planned peak (C5(3)); recovery from a planned restart is reported, not a sizing term: realtime priming is predicted
-at about 260-280 s per slice at these K, inside the soft 5-minute target, during which that slice's followers are
-reconnecting. A role's authored `slices` value wins, and `evaluatorTenantsPerSlice` wins over the tier for the
-evaluator; 5k and 10k carry no K. On a pool held to 8358-class CPUs 3k needs evaluator 4 and realtime 2. The tier's
-`appNodeSize` is recorded in the inventory, not enforced: 1k fits on 2 such nodes and 3k on 3 (fit check against
-launch 2b's measured node capacity). The same tiers carry `roleRequests`, each slice's use at the tier's slice size:
-realtime 1050m and 6100Mi (1k) or 6600Mi (3k) (the largest slice, every tenant watched), evaluator 520m (its memory
-stays the residentMax plan below). Requests only, no CPU limit. An authored `resources` value wins per field.
+**K per tier** (maintainer rulings 2026-12-02, alignment execution log `6af8c1b3e0` item 3, `82ea55e93f` and
+`d8f296a7a4`; provisional, refitted from the first operator's observed per-slice use). The `1k` and `3k`
+`postgresSizing` tiers also carry the application K, sized on g-8vcpu-32gb application nodes for the slower Xeon 8168
+a DigitalOcean g- pool may draw: 1k evaluator K 2, realtime K 2; 3k evaluator K 6, realtime K 3. Both roles are sized
+by T1 at planned peak (C5(3)), and each slice role runs at least 2 slices, so a rolling update or the loss of one pod
+affects part of the tenants, never all of them (1k realtime is 2 by that floor; T1 alone gives 1). Recovery from a
+planned restart is reported, not a sizing term: realtime priming is predicted at about 260-280 s per slice at 3k K 3
+and 140-150 s at 1k K 2, inside the soft 5-minute target, during which that slice's followers are reconnecting. A
+role's authored `slices` value wins, and `evaluatorTenantsPerSlice` wins over the tier for the evaluator; 5k and 10k
+carry no K. On a pool held to 8358-class CPUs 3k needs evaluator 4 and realtime 2. The tier's `appNodeSize` is
+recorded in the inventory, not enforced: 1k fits on 2 such nodes and 3k on 3 (fit check against launch 2b's measured
+node capacity). The same tiers carry `roleRequests`, each slice's use at the tier's slice size: realtime 525m and
+3600Mi (1k, 500 per slice) or 1050m and 6600Mi (3k, 1,000 per slice) (memory at the largest slice, every tenant
+watched), evaluator 520m (its memory stays the residentMax plan below). Requests only, no CPU limit. An authored
+`resources` value wins per field.
 Basis in the tier file's comment.
 
 - **Seed with the same K:** `NS_EVALUATOR_WORKERS=K scripts/secrets.sh seed ...` (the inventory's
