@@ -46,8 +46,6 @@ The operator uses its own private pool of one connection. The earlier cohort and
   identifier (a UUID); public names point at it.
 - **Held closed**: the tenant's lifecycle window is `suspended`. Its requests and sockets are refused
   and its evaluator and realtime output stay empty. Other tenants keep working.
-- **Cohort**: the fixed set of role processes (API, realtime, evaluator, tenant-admin) that must each
-  acknowledge a tenant restore.
 - **Unfinished operation**: a durable marker a role writes when it starts work for a tenant and
   finishes when the work completes. A role that is killed leaves its markers unfinished.
 - **Cold backup**: a copy taken with every container stopped.
@@ -117,7 +115,8 @@ At each of these the procedure ends and a person decides. They are the same on e
 ## A tenant held closed by an interrupted restore
 
 Rehearsed 2026-11-13 on the synthetic Compose binding with core branch `claude/restore-resume-20261113`
-(`drills/drill-restore-resume.sh`, four interruption kinds; `drills/drill-orphaned-operations.sh`).
+(`drills/drill-restore-resume.sh`, then four interruption kinds; two since 2026-12-02, when the two serving-role
+kinds were deleted with the retired restore acknowledgement; `drills/drill-orphaned-operations.sh`).
 The two commands run in the private operator container, like `restore`:
 
 ```bash
@@ -127,8 +126,7 @@ drills/stack.sh ops demo node -r ./deploy/multitenant/load-env.js deploy/multite
 
 1. Tell the tenant's users it is closed and to rely on their CGM's or pump's own display and alarms.
 2. Make sure the restore that closed it has ended (its operator container has exited) and every role
-   is running and healthy. A resume asks every role to answer; with one role down it is refused and
-   nothing changes.
+   is running and healthy, so the tenant is served once it reopens.
 3. `inspect`. It changes nothing. Read `interrupted`:
    - `before-data`: the tenant was closed and the restored rows were **not** stored. After a resume
      the tenant serves the data it had before the restore was started. The restore did not happen;
@@ -171,9 +169,10 @@ The decisions live in the alignment workspace, `releases/cgm-remote-monitor-16.0
 - **`realtime-automatic-recovery`.** Realtime workers restart on failure and keep their shards; a
   surviving worker takes over after a grace period. In this binding every role still has
   `restart: "no"` (`bindings/compose/multitenant/compose.yaml:11`), so today the operator restarts a
-  dead role. An automatic restart does not change the restore rules: a restarted worker is a new
-  incarnation, so a tenant restore that was in flight when it died is still refused and the tenant is
-  still held closed (rehearsed with a manual restart: `drill-restore-interruption.sh participant-death`).
+  dead role. A restore does not wait on serving roles, so a role that dies or restarts during a restore
+  neither holds the tenant closed nor reopens it; the role drops what it cached when it reads the
+  tenant's new generation (core C6(5) and C2(9), read-derived; the restore completing with realtime killed or
+  paused was observed 2026-12-02 with the former `participant-death` and `lost-acknowledgement` drill modes).
   It also does not cover the PostgreSQL case in
   [host-and-dependency-replacement.md](host-and-dependency-replacement.md), where the role does not
   die: it stays up and refuses.

@@ -22,7 +22,7 @@ run source-change "$here/drill-interrupted-bootstrap.sh" source-change
 run host-replacement-tampered "$here/drill-host-replacement.sh" "$out/backup-1" --control tampered-archive
 run host-replacement-keys-omitted "$here/drill-host-replacement.sh" "$out/backup-2" --control keys-omitted
 # Each interruption is followed by the operator's resume (drill-restore-resume.sh runs both).
-for mode in operator-death-in-transaction operator-death-after-data-commit participant-death lost-acknowledgement; do
+for mode in operator-death-in-transaction operator-death-after-data-commit; do
   run "restore-resume:$mode" "$here/drill-restore-resume.sh" "$mode"
 done
 run orphaned-operations "$here/drill-orphaned-operations.sh"
