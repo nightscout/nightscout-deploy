@@ -8,14 +8,14 @@
     "reads 8.2-10.2k blocks/s at 2.0-5.4 ms per read, 2-4 requested checkpoints per 20 min at max_wal_size 8GB, peak 550",
     "client backends of 946. The 5k and 1k figures are scaled from 10k (read-derived) and must be confirmed by the ladder.",
     "checkpoint_timeout is 30min in every tier (maintainer approval 2026-11-30, round-5 delta): lane WV measured full-page images at 83 % of clinical WAL, and a longer interval is predicted to remove about half of them (read-derived, to be confirmed by K5); crash recovery replays up to twice as much WAL.",
-    "The 3k tier (round-6 paid readiness run, blocker B7) keeps the server settings K5 ran at 3k (the 1k tier's) and sizes CPU, not memory. Measured, K5 rerun k5r (2,690 served + 300 followers, evaluator and realtime K 3, workstation cores): PostgreSQL 1.63 cores steady and 2.55 in the rolling-restart segment, 36.2k pages/s with 65k blocks read in 592 s, WAL 10.1 MB per active tenant-day (about 0.63 GB per 30-min checkpoint, under max_wal_size), 5.2 GiB working set, 14.5 GiB restored database. Measured, L-DEEP: T2/T3 held for deep and shallow tenants at the g-4vcpu-16gb data-to-RAM ratio, so memory does not set the tier. Read-derived, capacity model at K 3/6 on DOKS g- nodes (platform factor 1.5, assumed): 2.59 cores nominal and 3.49 at planned peak, 0.87 of a g-4vcpu-16gb node against the 0.8 planning margin and 0.44 of g-8vcpu-32gb, hence the g-8 node and a 4-core request (the restart-segment peak at that factor). The claim holds the database, max_wal_size and growth.",
+    "The 3k tier (round-6 paid readiness run, blocker B7) keeps the server settings K5 ran at 3k (the 1k tier's) and sizes CPU, not memory. Measured, K5 rerun k5r (2,690 served + 300 followers, evaluator and realtime K 3, workstation cores): PostgreSQL 1.63 cores steady and 2.55 in the rolling-restart segment, 36.2k pages/s with 65k blocks read in 592 s, WAL 10.1 MB per active tenant-day (about 0.63 GB per 30-min checkpoint, under max_wal_size), 5.2 GiB working set, 14.5 GiB restored database. Measured, L-DEEP: T2/T3 held for deep and shallow tenants at the g-4vcpu-16gb data-to-RAM ratio, so memory does not set the tier. Read-derived, capacity model at K 3/6 on DOKS g- nodes (platform factor 1.5, assumed): 2.59 cores nominal and 3.49 at planned peak, 0.87 of a g-4vcpu-16gb node against the 0.8 planning margin and 0.44 of g-8vcpu-32gb, hence the g-8 node and a 4-core request (the restart-segment peak at that factor). The claim follows the storage projection's no-history rule (maintainer ruling 2026-12-02): twelve months of growth at 263.8 kB per tenant-day plus the hot device-status rows, plus 1.5 times the tier's max_wal_size, rounded up to 10 GiB (3k 300 GiB, 1k 110 GiB; 5k and 10k from the same rule, read-derived). It does not include migrated history; see the README.",
     "nodeSize is the DigitalOcean slug the tier is written for; it is recorded, not enforced (the node pool is operator-made)."
   ],
   "tiers": {
     "1k": {
       "nodeSize": "g-4vcpu-16gb",
       "requests": { "cpu": "2500m", "memory": "8Gi" },
-      "claim": "40Gi",
+      "claim": "110Gi",
       "settings": {
         "shared_buffers": "4GB",
         "effective_cache_size": "11GB",
@@ -38,7 +38,7 @@
     "3k": {
       "nodeSize": "g-8vcpu-32gb",
       "requests": { "cpu": "4", "memory": "8Gi" },
-      "claim": "60Gi",
+      "claim": "300Gi",
       "settings": {
         "shared_buffers": "4GB",
         "effective_cache_size": "11GB",
@@ -61,7 +61,7 @@
     "5k": {
       "nodeSize": "m-8vcpu-64gb",
       "requests": { "cpu": "6", "memory": "32Gi" },
-      "claim": "100Gi",
+      "claim": "490Gi",
       "settings": {
         "shared_buffers": "16GB",
         "effective_cache_size": "48GB",
@@ -84,7 +84,7 @@
     "10k": {
       "nodeSize": "m-16vcpu-128gb",
       "requests": { "cpu": "12", "memory": "64Gi" },
-      "claim": "200Gi",
+      "claim": "980Gi",
       "settings": {
         "shared_buffers": "32GB",
         "effective_cache_size": "96GB",

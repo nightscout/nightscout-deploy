@@ -91,9 +91,39 @@ below the planned connection and `/dev/shm` figure) and, in dynamic storage mode
 `postgresSettings`, `resources.postgres.requests` and `storage.postgres` each win over the tier.
 `max_connections`, `reserved_connections`, `shared_preload_libraries` and `track_io_timing` stay owned by
 the binding and are refused in either place. A restored fixture claim (existing-claim mode) is sized by
-whoever restores it: use at least the tier's `claim` (the database plus `max_wal_size` plus growth). The tier
-figures come from the 10k packets (database 44-50 GB; read-derived for 5k and 1k) and stay provisional until
-the ladder measures them; the 3k tier is measured at 3k (K5 rerun and L-DEEP, basis in the file's comment).
+whoever restores it: use at least the tier's `claim`. The tier figures come from the 10k packets
+(database 44-50 GB; read-derived for 5k and 1k) and stay provisional until the ladder measures them; the 3k tier is
+measured at 3k (K5 rerun and L-DEEP, basis in the file's comment).
+
+**Sizing the PostgreSQL volume** (maintainer ruling 2026-12-02; the model is `storage.py` in the alignment
+repository's `tools/mt-bench/capacity-model`, table in `out/storage-projection-table.md`). The tier `claim` is the
+no-history case: 1k 110 GiB, 3k 300 GiB, 5k 490 GiB, 10k 980 GiB. Size the volume as follows.
+
+1. Size for 12 months of projected data, including any history you migrate in. A site grows by about 263.8 kB per
+   tenant-day (24.1 GB a month at 3k tenants, 8.0 GB at 1k), plus a fixed amount per tenant. Migrated history adds a
+   large block on day one: read the row for your tenant count and migrated share in the table, not the tier claim.
+2. Add WAL headroom: 1.5 times the tier's `max_wal_size` (`max_wal_size` is a soft limit, and a restore or bulk load
+   reaches it).
+3. The second term: the volume must also be large enough that the 70 % alert does not fire the day a cohort's history
+   lands. The result is the larger of (12-month data plus WAL headroom) and (data at day zero, including the
+   migrated history, plus WAL headroom) divided by 0.70. Round up to 10 GiB.
+4. Grow the volume online when the alert fires (DigitalOcean block volumes expand without a restart); the 70 %
+   alert leaves 30 % of the volume, several months of growth, to do it. Shrinking is not possible, so size to
+   the rule, not above it.
+
+The restore peak of the fixture tool (temp and staging files while a large fixture loads) is a test-harness
+figure, not an operator figure, and is not part of this rule; the capacity test cases size their own volumes from
+their measured restore peak. Runbook option: for a one-off restore of a large database an operator may load at
+`wal_level` `minimal`, which writes much less WAL. It needs two restarts (into `minimal`, then back to `replica`)
+and a fresh base backup afterwards, because backups and replicas taken before the switch cannot be continued
+across it. Do not size the volume for that mode.
+
+**Volume growth alert.** `observability/alerts/multitenant.rules.yml` ships `PostgresVolumeUsageHigh`, which fires
+when the PostgreSQL data volume is more than 70 % full for 15 minutes (needs the kubelet volume metrics in your
+Prometheus). Text: "PostgreSQL data volume is more than 70 % full. Grow the volume online now: the claim has
+about 30 % left, which at the projected growth is months, not days. Do not wait for it to fill; a full volume
+stops PostgreSQL, and every Nightscout site on it stops with it." Without a Prometheus, check
+`df` on the data volume at the same threshold.
 
 `postgresNode: { nodeSelector: {...}, taint: { key, value } }` gives the postgres Pod that node selector and a
 `NoSchedule` toleration for `key=value`, added to the run's own `placement.tolerations`. The render refuses

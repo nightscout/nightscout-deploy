@@ -103,3 +103,28 @@ tests:
             exp_annotations:
               summary: "PostgreSQL is not answering the exporter"
               runbook: docs/30-design/tenancy/operations-runbook.md#postgresql-restart-and-failover
+  # Fires: the PostgreSQL data volume is 75% full; stays quiet at 60%.
+  - interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_used_bytes{persistentvolumeclaim="data-postgres-0"}'
+        values: '75x20'
+      - series: 'kubelet_volume_stats_capacity_bytes{persistentvolumeclaim="data-postgres-0"}'
+        values: '100x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PostgresVolumeUsageHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, persistentvolumeclaim: data-postgres-0}
+            exp_annotations:
+              summary: "PostgreSQL data volume data-postgres-0 is more than 70% full. Grow the volume online now: about 30% is left, which at the projected growth is months, not days. A full volume stops PostgreSQL, and every site on it."
+              runbook: bindings/kubernetes/README.md#sizing-the-postgresql-volume
+  - interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_used_bytes{persistentvolumeclaim="data-postgres-0"}'
+        values: '60x20'
+      - series: 'kubelet_volume_stats_capacity_bytes{persistentvolumeclaim="data-postgres-0"}'
+        values: '100x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PostgresVolumeUsageHigh
+        exp_alerts: []
