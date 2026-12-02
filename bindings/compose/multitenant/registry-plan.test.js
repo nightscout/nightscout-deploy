@@ -90,7 +90,7 @@ test('realtime base grants retain narrow metadata reads, read the window only th
   assert(rows.includes('REVOKE UPDATE(checkpoint,projection,contract_digest) ON "'+layout.namespaces.rt_checkpoint+'"."tenant_consumer_checkpoint" FROM '+role));
 });
 
-test('bootstrap gives realtime read-only checkpoint access and retires the old update policy',async()=>{
+test('bootstrap gives realtime read-only checkpoint access',async()=>{
   const {layout,docs}=generated();
   const output=require('./output-grants');
   const statements=[];
@@ -101,8 +101,6 @@ test('bootstrap gives realtime read-only checkpoint access and retires the old u
   assert(realtime.some(sql=>sql.startsWith('CREATE POLICY pgstream_realtime_output ')&&sql.includes(' FOR SELECT ')));
   assert(realtime.some(sql=>sql.startsWith('CREATE POLICY pgstream_realtime_metadata ')&&sql.includes(' FOR SELECT ')));
   assert(realtime.every(sql=>!(/\b(INSERT|UPDATE|DELETE|ALL)\b/.test(sql))));
-  await output.retireRealtimeReceipt(admin,layout);
-  assert.equal(statements.at(-1),'DROP POLICY IF EXISTS pgstream_realtime_delivery_update ON "'+layout.namespaces.rt_checkpoint+'".tenant_consumer_checkpoint');
 });
 
 test('maintained startup bounds and durable clinical pending bounds have no synthetic heartbeat',()=>{

@@ -180,15 +180,9 @@ test('seal logins on a real PostgreSQL', { skip: !adminUrl && 'NS_SEAL_TEST_PG_A
   try {
     credentials.seed(creds); migration.seed(creds); seal.seed(creds);
     const seeded = credentials.read(creds, plan.loginRoleKinds(l)), bootstrap = require('./bootstrap');
-    // What bootstrap.js does on a fresh database, without Vault: roles, catalogues, grants, then the migration and seal identities.
-    await admin.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
-    await admin.query('CREATE ROLE ' + q(l.owner) + ' NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION');
-    await admin.query('CREATE ROLE ' + q(l.managementAuthorityOwner) + ' NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION');
-    for (const [kind, role] of Object.entries(l.roles)) await admin.query(plan.NOLOGIN_ROLE_KINDS.includes(kind) ? bootstrap.nologinSQL(role) : bootstrap.loginSQL(role, seeded.postgres[kind]));
-    await bootstrap.migrate(admin, pg, l, plan.catalogues(), true, {});
-    assert.deepEqual(await migration.ensure({ admin, pg, l, credentials: creds, options: {} }), { migration: 'ready' });
-    assert.deepEqual(await seal.ensure({ admin, l, credentials: creds }), { seal: 'ready' });
-    await seal.ensure({ admin, l, credentials: creds }); // idempotent
+    // bootstrap.js's database step, without Vault: the same ensure steps a fresh seed and every later start run.
+    assert.deepEqual(await bootstrap.ensureDatabase({ admin, pg, l, seeded, options: { credentials: creds } }), { vcpool: 'not-seeded', migration: 'ready', seal: 'ready' });
+    await bootstrap.ensureDatabase({ admin, pg, l, seeded, options: { credentials: creds } }); // idempotent
     const loginRoles = [...Object.entries(l.roles).filter(([kind]) => !plan.NOLOGIN_ROLE_KINDS.includes(kind)).map(([, role]) => role), migration.role(l), r.seal_operator];
     seal.render({ output, credentials: creds, l, postgres: host, write: render.write });
 
@@ -268,8 +262,8 @@ test('seal logins on a real PostgreSQL', { skip: !adminUrl && 'NS_SEAL_TEST_PG_A
         assert.deepEqual(await asLogin(migrationUri(), writes), ['ok', 'ok', 'ok', 'ok'], 'earlier restore-mode set');
         await assert.rejects(assertPrivileges(admin, l, { loginRoles }), /migration login/);
       } finally {
-        // An existing deployment re-provisioned (bootstrap's existing path runs migration.ensure): the earlier set is revoked.
-        assert.deepEqual(await migration.ensure({ admin, pg, l, credentials: creds, options: {} }), { migration: 'ready' });
+        // An existing deployment started again (bootstrap.js ensureDatabase, the privilege reset): the earlier set is revoked.
+        await bootstrap.ensureDatabase({ admin, pg, l, seeded, options: { credentials: creds } });
       }
       assert.deepEqual(await asLogin(migrationUri(), writes), ['denied', 'denied', 'denied', 'denied'], 're-provisioned');
       await assertPrivileges(admin, l, { loginRoles });
@@ -338,8 +332,8 @@ test('seal logins on a real PostgreSQL', { skip: !adminUrl && 'NS_SEAL_TEST_PG_A
       const ns = q(l.namespaces.devicestatus);
       await admin.query('CREATE TABLE ' + ns + ".devicestatus_rows_20991231 PARTITION OF " + ns + ".devicestatus_rows FOR VALUES FROM ('2099-12-31') TO ('2100-01-01')");
       await assert.rejects(assertPrivileges(admin, l, { loginRoles }), /device-status objects of another owner/);
-      // bootstrap.js's existing path (a restored fixture brought forward) runs migrate with fresh = false.
-      await bootstrap.migrate(admin, pg, l, plan.catalogues(), false, {});
+      // bootstrap.js's later start (a restored fixture brought forward) runs the same migrate.
+      await bootstrap.migrate(admin, pg, l, plan.catalogues(), {});
       await assertPrivileges(admin, l, { loginRoles });
       assert.equal((await admin.query("SELECT pg_get_userbyid(relowner) AS o FROM pg_class WHERE oid=to_regclass($1)", [l.namespaces.devicestatus + '.devicestatus_rows_20991231'])).rows[0].o, l.devicestatusOwner);
       await admin.query('DROP TABLE ' + ns + '.devicestatus_rows_20991231');

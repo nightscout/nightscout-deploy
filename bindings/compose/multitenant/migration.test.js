@@ -19,7 +19,7 @@ test('without a migration seed nothing is rendered or created', async () => {
     credentials.seed(creds);
     assert.equal(migration.read(creds), null);
     assert.equal(migration.render({ output: path.join(dir, 'o'), credentials: creds, l: plan.layout(), postgres: {}, write: render.write }), null);
-    assert.deepEqual(await migration.ensure({ admin: { query: async () => { throw new Error('no query'); } }, l: plan.layout(), credentials: creds }), { migration: 'not-seeded' });
+    assert.deepEqual(await migration.prepare({ admin: { query: async () => { throw new Error('no query'); } }, l: plan.layout(), credentials: creds }), { state: 'not-seeded', grants: [] });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -47,15 +47,12 @@ test('with a seed: the admin document carries the migration login, and the grant
 
 test('the cohort history load writes as the migration login: load-mode reads and inserts and the clock floor, nothing wider (C6(3), M1)', () => {
   const l = plan.layout(), sql = migration.grants(l), load = migration.loadGrants(l), who = '"nsdemo_migration"';
-  // The load set comes first in the login's grants: its revocations clear the archive schemas before anything is granted.
-  assert.deepEqual(sql.slice(0, load.length), load);
+  // The load set is part of the login's grants; anything wider an earlier deployment granted is cleared by the
+  // bootstrap's privilege reset (bootstrap.js resetPrivileges), so the set itself only grants.
+  for (const line of load) assert.ok(sql.includes(line), line);
   assert.equal(new Set(load).size, load.length);
+  assert.ok(load.every(line => /^GRANT /.test(line)), 'grants only');
   const domains = require('../../lib/tenant-archive/format').DOMAINS;
-  for (const name of [...domains.map(domain => 'nsdemo_' + domain), 'nsdemo_storage_keys']) {
-    for (const kind of ['TABLES', 'SEQUENCES', 'FUNCTIONS']) assert.ok(load.includes('REVOKE ALL ON ALL ' + kind + ' IN SCHEMA "' + name + '" FROM ' + who), name + ' ' + kind);
-  }
-  const revokes = load.filter(line => /^REVOKE/.test(line)).length;
-  assert.ok(load.slice(0, revokes).every(line => /^REVOKE/.test(line)), 'revocations precede every grant');
   // Core's load-mode insertion grants for each archive domain.
   const { insertionGrants } = require('../../lib/server/ordinary-deployment-grants');
   for (const domain of domains) {

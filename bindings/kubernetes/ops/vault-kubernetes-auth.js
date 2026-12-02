@@ -46,8 +46,6 @@ async function provision ({ vault, output, ttl, maxTtl, namespace, serviceAccoun
   const completeFile = path.join(agentDir, 'complete.json');
   // A restored fixture copy carries the source namespace's binding; rebind it to this one.
   const prior = fs.existsSync(completeFile) ? readPrivateJson(completeFile) : null;
-  if (prior && prior.namespace === namespace && prior.serviceAccount === serviceAccount && prior.audience === audience &&
-      prior.tokenTtl === ttl && prior.tokenMaxTtl === maxTtl) return { state: 'existing-vault-agent-provisioned' };
   const rootToken = readPrivateJson(path.join(bootstrapDir, 'vault-init.json')).root_token;
   const layout = readPrivateJson(path.join(bootstrapDir, 'layout.json'));
   if (typeof rootToken !== 'string' || !rootToken || typeof layout.prefix !== 'string') throw fail('IMPORTED_BOOTSTRAP_STATE_INVALID');
@@ -67,12 +65,15 @@ async function provision ({ vault, output, ttl, maxTtl, namespace, serviceAccoun
   // Secret ns-signing-secret, mounted into the issuing roles. The Agent renders only the token.
   const rules = [policy.data.policy];
   rules.push('# Vault Agent token self-management', 'path "auth/token/renew-self" { capabilities = ["update"] }', 'path "auth/token/lookup-self" { capabilities = ["read"] }');
+  // Written on every run, after bootstrap converged the api policy it is built from (an unchanged body changes nothing).
+  await request('sys/policies/acl/' + policyName, { policy: rules.join('\n') }, 'PUT');
+  if (prior && prior.namespace === namespace && prior.serviceAccount === serviceAccount && prior.audience === audience &&
+      prior.tokenTtl === ttl && prior.tokenMaxTtl === maxTtl) return { state: 'existing-vault-agent-provisioned' };
   // 400 "path is already in use" when a previous partial run enabled the method.
   await request('sys/auth/kubernetes', { type: 'kubernetes' }, 'POST', { accept: [400] });
   // Vault runs in the cluster: with no reviewer JWT it reviews tokens with its own service
   // account (bound to system:auth-delegator by the binding) and the in-cluster CA.
   await request('auth/kubernetes/config', { kubernetes_host: 'https://kubernetes.default.svc' });
-  await request('sys/policies/acl/' + policyName, { policy: rules.join('\n') }, 'PUT');
   await request('auth/kubernetes/role/' + roleName, { bound_service_account_names: [serviceAccount], bound_service_account_namespaces: [namespace],
     audience, token_policies: [policyName], token_no_default_policy: true, token_type: 'service', token_ttl: ttl, token_max_ttl: maxTtl });
   fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });

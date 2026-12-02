@@ -1,5 +1,5 @@
 'use strict';
-// The device-status seal job's logins (seal.js): seeding, the role document, and the statements ensure() issues.
+// The device-status seal job's logins (seal.js): seeding, the role document, and the statements prepare() issues and returns.
 // The privilege measurement against a real PostgreSQL is seal.integration.test.js.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const seal = require('./seal'), credentials = require('./credentials'), render = require('./render');
@@ -42,7 +42,7 @@ test('without a seal seed nothing is rendered or created', async () => {
     fs.mkdirSync(path.join(output, 'seal'), { recursive: true });
     assert.equal(seal.render({ output, credentials: creds, l: plan.layout(), postgres: {}, write: render.write }), null);
     assert.ok(!fs.existsSync(path.join(output, 'seal')));
-    assert.deepEqual(await seal.ensure({ admin: { query: async () => { throw new Error('no query'); } }, l: plan.layout(), credentials: creds }), { seal: 'not-seeded' });
+    assert.deepEqual(await seal.prepare({ admin: { query: async () => { throw new Error('no query'); } }, l: plan.layout(), credentials: creds }), { state: 'not-seeded', grants: [] });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -72,7 +72,7 @@ test('the role document holds exactly the two connection strings, for the seal j
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('ensure creates both logins with the measured attributes and issues only the named grants, idempotently', async () => {
+test('prepare creates both logins with the measured attributes and returns only the named grants, idempotently', async () => {
   const dir = tmp(), creds = path.join(dir, 'c'), l = plan.layout(), existing = new Set(), log = [];
   const admin = { query: async (sql, values) => {
     log.push(sql);
@@ -83,13 +83,15 @@ test('ensure creates both logins with the measured attributes and issues only th
   } };
   try {
     credentials.seed(creds); seal.seed(creds);
-    assert.deepEqual(await seal.ensure({ admin, l, credentials: creds }), { seal: 'ready' });
+    const prepared = await seal.prepare({ admin, l, credentials: creds });
+    assert.equal(prepared.state, 'ready');
+    log.push(...prepared.grants);
     const creates = log.filter(sql => /^CREATE ROLE/.test(sql));
     assert.equal(creates.length, 2);
     assert.match(creates[0], /^CREATE ROLE "nsdemo_seal_owner" LOGIN BYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '[a-f0-9]{64}'$/);
     assert.match(creates[1], /^CREATE ROLE "nsdemo_seal_operator" LOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '[a-f0-9]{64}'$/);
-    // C6(3) as amended: the owner login leaves the table-owner role and joins the device-status owner role only.
-    assert.ok(log.includes('REVOKE "nsdemo_owner" FROM "nsdemo_seal_owner"'));
+    // C6(3) as amended: the owner login joins the device-status owner role only (an earlier membership in the
+    // table-owner role is cleared by the bootstrap's privilege reset, bootstrap.js resetPrivileges).
     const granted = log.filter(sql => /^GRANT/.test(sql));
     // The owner login's one grant is the membership; the device-status owner reads the storage-keys map; every other
     // grant names the operator.
@@ -102,9 +104,9 @@ test('ensure creates both logins with the measured attributes and issues only th
     assert.ok(!granted.some(sql => /^GRANT "[a-z_]+" TO "nsdemo_seal_operator"/.test(sql)));
     // A repeat creates nothing and issues the same grants.
     log.length = 0;
-    await seal.ensure({ admin, l, credentials: creds });
+    const again = await seal.prepare({ admin, l, credentials: creds });
     assert.equal(log.filter(sql => /^CREATE ROLE/.test(sql)).length, 0);
-    assert.deepEqual(log.filter(sql => /^GRANT/.test(sql)), granted);
+    assert.deepEqual(again.grants.filter(sql => /^GRANT/.test(sql)), granted);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

@@ -69,9 +69,8 @@ const roles = l => Object.fromEntries(KINDS.map(kind => [kind, l.prefix + '_' + 
 function grants (l) {
   const q = require('./config').quote, ns = l.namespaces, r = roles(l), who = q(r.seal_operator), sql = [];
   const keys = ns.storageKeys;
-  // Owner: membership in the device-status owner role only; SET for the ALTER ... OWNER of a new day partition. The
-  // earlier membership in the table-owner role (deploy 6acaf67) is revoked.
-  sql.push('REVOKE ' + q(l.owner) + ' FROM ' + q(r.seal_owner));
+  // Owner: membership in the device-status owner role only; SET for the ALTER ... OWNER of a new day partition. An
+  // earlier membership (the table-owner role, deploy 6acaf67) goes with the privilege reset (bootstrap.js resetPrivileges).
   sql.push('GRANT ' + q(l.devicestatusOwner) + ' TO ' + q(r.seal_owner) + ' WITH INHERIT TRUE, SET TRUE');
   // The due list joins hot rows to the storage-keys map (core seal-devicestatus.js dueTenants).
   sql.push('GRANT USAGE ON SCHEMA ' + q(keys) + ' TO ' + q(l.devicestatusOwner),
@@ -103,9 +102,9 @@ function render ({ output, credentials, l, postgres, write }) {
 
 // Fresh and existing paths alike; idempotent; not seeded: a no-op. Passwords are hex only (read()), so a
 // literal cannot leave its quotes.
-async function ensure ({ admin, l, credentials }) {
+async function prepare ({ admin, l, credentials }) {
   const seeded = read(credentials);
-  if (!seeded) return { seal: 'not-seeded' };
+  if (!seeded) return { state: 'not-seeded', grants: [] };
   const q = require('./config').quote, r = roles(l);
   for (const kind of KINDS) {
     const attributes = (kind === 'seal_owner' && SEAL_OWNER_ATTRIBUTES.bypassrls ? 'BYPASSRLS' : 'NOBYPASSRLS') + ' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION';
@@ -113,11 +112,10 @@ async function ensure ({ admin, l, credentials }) {
       await admin.query('CREATE ROLE ' + q(r[kind]) + ' LOGIN ' + attributes + " PASSWORD '" + seeded[kind] + "'");
     }
   }
-  for (const sql of grants(l)) await admin.query(sql);
-  return { seal: 'ready' };
+  return { state: 'ready', grants: grants(l) };
 }
 
-module.exports = { KINDS, SEAL_OWNER_ATTRIBUTES, directory, seed, addSeed, read, roles, grants, render, ensure };
+module.exports = { KINDS, SEAL_OWNER_ATTRIBUTES, directory, seed, addSeed, read, roles, grants, render, prepare };
 
 // `node seal.js add-seed <credentials dir>`: for a deployment restored from before the seal logins (demo.sh bootstrap and up,
 // beside credentials.js add-owner-settings). Changes nothing else.

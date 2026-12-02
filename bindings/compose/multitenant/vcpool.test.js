@@ -17,7 +17,8 @@ test('without a vcpool seed: read is null, render writes nothing, ensure is a no
     assert.equal(vcpool.render({ output, credentials: creds, l: require('./config').layout(), postgres, write: render.write }), null);
     assert.equal(fs.existsSync(path.join(output, 'vcpool')), false);
     const queries = [];
-    assert.deepEqual(await vcpool.ensure({ admin: { query: async sql => { queries.push(sql); return { rowCount: 0 }; } }, l: require('./config').layout(), credentials: creds,
+    assert.deepEqual(await vcpool.prepare({ admin: { query: async sql => { queries.push(sql); return { rowCount: 0 }; } }, l: require('./config').layout(), credentials: creds }), { state: 'not-seeded', grants: [] });
+    assert.deepEqual(await vcpool.vault({ l: require('./config').layout(), credentials: creds,
       request: async () => { throw new Error('no Vault call expected'); }, rootToken: 'unused' }), { vcpool: 'not-seeded' });
     assert.deepEqual(queries, []);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -44,10 +45,15 @@ test('with a vcpool seed: the role document, two logins, read-only grants and a 
     assert.doesNotMatch(grants, /GRANT (INSERT|UPDATE|DELETE)[^\n]*secret_records[^\n]*vcpool/);
     assert.doesNotMatch(grants, /GRANT (INSERT|UPDATE|DELETE)[^\n]*tenant_connector_sources[^\n]*vcpool_definitions/);
     const queries = [], vault = [];
-    const result = await vcpool.ensure({ admin: { query: async sql => { queries.push(sql); return { rowCount: 0 }; } }, l, credentials: creds, rootToken: 'root',
-      request: async (resource, body) => { vault.push([resource, body]); if (resource === 'auth/token/lookup') throw new Error('absent'); return {}; } });
+    const prepared = await vcpool.prepare({ admin: { query: async sql => { queries.push(sql); return { rowCount: 0 }; } }, l, credentials: creds });
+    assert.deepEqual(prepared, { state: 'ready', grants: vcpool.grants(l) });
+    // Vault refuses the lookup of an unknown token id; only then is the token created.
+    const absent = Object.assign(new Error('BOOTSTRAP_VAULT_REFUSED'), { code: 'BOOTSTRAP_VAULT_REFUSED' });
+    const result = await vcpool.vault({ l, credentials: creds, rootToken: 'root',
+      request: async (resource, body) => { vault.push([resource, body]); if (resource === 'auth/token/lookup') throw absent; return {}; } });
     assert.deepEqual(result, { vcpool: 'ready', tokenCreated: true });
     assert.equal(queries.filter(q => q.startsWith('CREATE ROLE')).length, 2);
+    assert.ok(!queries.some(q => /^GRANT/.test(q)), 'grants are applied by the bootstrap transaction, not here');
     assert.deepEqual(vault.map(v => v[0]), ['sys/policies/acl/nsdemo_vcpool', 'auth/token/lookup', 'auth/token/create']);
     assert.equal(vault[0][1].policy, 'path "nsdemo_transit/decrypt/tenant-data-*" { capabilities = ["update"] }');
     assert.deepEqual(vault[2][1].policies, ['nsdemo_vcpool']);
