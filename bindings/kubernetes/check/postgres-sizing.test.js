@@ -156,3 +156,48 @@ test('/dev/shm follows maintenance_work_mem (any PostgreSQL unit) times the main
   assert.notEqual(bad.status, 0);
   assert.match(bad.error, /maintenance_work_mem/);
 });
+
+// Ruling 2026-12-02 (alignment 6af8c1b3e0 item 3): 1k evaluator K 2, realtime K 3; 3k evaluator K 6, realtime K 9 on
+// g-8vcpu-32gb application nodes. An authored slices value or evaluatorTenantsPerSlice wins; 5k and 10k carry none.
+test('tier K defaults and per-slice requests: 1k 2/3 and 3k 6/9; authored slices and evaluatorTenantsPerSlice win; 5k and 10k stay K 1', () => {
+  const env = (spec, role, name) => spec.containers.find(c => c.name === role).env.find(row => row.name === name);
+  for (const [name, tenantCount, ek, rk] of [['1k', 1000, 2, 3], ['3k', 3000, 6, 9]]) {
+    const r = render({ postgresSizing: name, tenantCount, storage: { mode: 'dynamic' }, profile: 'standard' });
+    assert.equal(r.status, 0, r.error);
+    assert.deepEqual(r.value.inventoryOut.slices, { evaluator: ek, realtime: rk }, name);
+    assert.equal(r.value.inventoryOut.postgresSizing.appNodeSize, 'g-8vcpu-32gb');
+    const rt = r.value.components.realtime.statefulset, ev = r.value.components.evaluator.statefulset;
+    assert.equal(rt.spec.replicas, rk); assert.equal(ev.spec.replicas, ek);
+    // Per-ordinal addresses: each StatefulSet is governed by a headless Service, so Pod i is <role>-<i>.<service>.
+    assert.equal(rt.spec.serviceName, 'realtime-peers'); assert.equal(ev.spec.serviceName, 'evaluator');
+    assert.equal(r.value.components.realtime.peers.spec.clusterIP, 'None');
+    assert.equal(r.value.components.evaluator.intake.spec.clusterIP, 'None');
+    assert.equal(env(rt.spec.template.spec, 'realtime', 'NS_SLICE_COUNT').value, String(rk));
+    assert.equal(env(rt.spec.template.spec, 'realtime', 'NS_SLICE_ORDINAL').valueFrom.fieldRef.fieldPath, "metadata.labels['apps.kubernetes.io/pod-index']");
+    assert.equal(env(ev.spec.template.spec, 'evaluator', 'NS_EVALUATOR_SLICES').value, String(ek));
+    const peers = JSON.parse(env(ev.spec.template.spec, 'evaluator', 'NS_REALTIME_SLICE_PEERS').value);
+    assert.deepEqual(peers.map(p => p.url), Array.from({ length: rk }, (_, i) => 'http://realtime-' + i + '.realtime-peers.' + inputs.namespace + '.svc:19003/'));
+    const edge = r.value.socketEdge.deployment.spec.template.spec.containers[0];
+    assert.equal(edge.env.find(row => row.name === 'NS_REALTIME_STATIC_COUNT').value, String(rk));
+    assert.equal(JSON.parse(edge.env.find(row => row.name === 'NS_REALTIME_STATIC_ROUTE_MAP').value).upstreams.length, rk);
+    // Per-slice requests at the ruled slice size; requests only, no CPU limit.
+    const rtc = rt.spec.template.spec.containers.find(c => c.name === 'realtime'), evc = ev.spec.template.spec.containers.find(c => c.name === 'evaluator');
+    assert.deepEqual([rtc.resources.requests.cpu, rtc.resources.requests.memory], ['350m', '2600Mi']);
+    assert.equal(evc.resources.requests.cpu, '520m');
+    assert.equal(rtc.resources.limits, undefined); assert.equal(evc.resources.limits, undefined);
+    const authored = render({ postgresSizing: name, tenantCount, slices: { realtime: 1, evaluator: 1 }, resources: { realtime: { requests: { memory: '3Gi' } } } });
+    assert.equal(authored.status, 0, authored.error);
+    assert.deepEqual(authored.value.inventoryOut.slices, { evaluator: 1, realtime: 1 });
+    const authoredRt = authored.value.components.realtime.statefulset.spec.template.spec.containers.find(c => c.name === 'realtime');
+    assert.deepEqual([authoredRt.resources.requests.cpu, authoredRt.resources.requests.memory], ['350m', '3Gi'], 'authored resources win per field');
+    const target = render({ postgresSizing: name, tenantCount, evaluatorTenantsPerSlice: tenantCount });
+    assert.equal(target.status, 0, target.error);
+    assert.deepEqual(target.value.inventoryOut.slices, { evaluator: 1, realtime: rk });
+  }
+  for (const name of ['5k', '10k']) {
+    const r = render({ postgresSizing: name, storage: { mode: 'dynamic' }, profile: 'standard' });
+    assert.equal(r.status, 0, r.error);
+    assert.deepEqual(r.value.inventoryOut.slices, { evaluator: 1, realtime: 1 }, name);
+    assert.equal(r.value.components.realtime.statefulset.spec.template.spec.containers.find(c => c.name === 'realtime').resources.requests.memory, '81Mi', name + ' keeps the typical request');
+  }
+});

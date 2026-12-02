@@ -41,7 +41,7 @@ Separate experiment namespaces have separate databases/Vault state.
 
 ## Slices (realtime K)
 
-`slices.realtime` (default 1, at most 8) is the one value that sets both the realtime
+`slices.realtime` (default 1, or the `postgresSizing` tier's K below; 1 to 32, C5(6)) is the one value that sets both the realtime
 StatefulSet's `replicas` and the `NS_SLICE_COUNT` it renders into the Pod template. Each Pod reads
 its ordinal from the `apps.kubernetes.io/pod-index` label through the downward API
 (`NS_SLICE_ORDINAL`) and owns the tenants with `sha256(tenant) mod K == ordinal` (core
@@ -53,6 +53,9 @@ At K>1 the binding adds a `socket-edge` Deployment (the Compose `socket-edge.js`
 against `slice.js`) that routes each tenant's realtime connections to its owning Pod by its stable
 DNS name `realtime-<n>.realtime-peers`; the edge nginx `realtime` upstream points at it, and the
 evaluator receives `NS_REALTIME_SLICE_PEERS` in ordinal order. At K=1 none of this is rendered.
+The socket-edge runs the application image's `deploy/multitenant/socket-edge.js` (`static-ownership.js` loads its
+route map). Images built before that loader accepted K 1 to 32 refuse a K above 8 when the socket-edge starts, so a
+realtime K above 8 needs an application image built from a deploy commit that includes it.
 
 ## Evaluator K
 
@@ -74,6 +77,18 @@ refuses the render and names the smallest target that fits (`ceil(tenantCount / 
 tenants). The target comes from the capacity runs (the evaluator stage's level, C5(3) and C5(7)); the
 binding has no default for it. A roster change that moves the derived K is a K change: plan it as a
 restart and seed with the new K (below). The render inventory reports the resolved `slices`.
+
+**K per tier** (maintainer ruling 2026-12-02, alignment execution log `6af8c1b3e0` item 3). The `1k` and `3k`
+`postgresSizing` tiers also carry the application K, sized on g-8vcpu-32gb application nodes for the slower Xeon
+8168 a DigitalOcean g- pool may draw: 1k evaluator K 2, realtime K 3; 3k evaluator K 6, realtime K 9. Evaluator K is
+set by T1 at planned peak, realtime K by priming within the 120 s deadline after a planned restart (C5(3)). A
+role's authored `slices` value wins, and `evaluatorTenantsPerSlice` wins over the tier for the evaluator; 5k and
+10k carry no K. On a pool held to 8358-class CPUs 3k needs evaluator 4 and realtime 6. The tier's `appNodeSize`
+is recorded in the inventory, not enforced: 1k fits on 2 such nodes and 3k on 3 (fit check against launch 2b's
+measured node capacity; 3k does not fit on 2). The same tiers carry `roleRequests`, each slice's measured use at
+the ruled slice size: realtime 350m and 2600Mi (the largest slice, every tenant watched), evaluator 520m (its
+memory stays the residentMax plan below). Requests only, no CPU limit. An authored `resources` value wins per field.
+Basis in the tier file's comment.
 
 - **Seed with the same K:** `NS_EVALUATOR_WORKERS=K scripts/secrets.sh seed ...` (the inventory's
   `seed.environment` names it). Bootstrap records K; changing K needs a fresh namespace.
@@ -268,7 +283,7 @@ unknown at render time and ownership is a hash, so a slice owns `Binomial(tenant
 `residentMax = min(tenantCount, ceil(mean + z x sqrt(mean x (1 - 1/K))))` with `mean = tenantCount / K`
 and `z = residentHeadroomZ` (default 4.5; the chance that any slice at K <= 8 exceeds it is below
 8e-5; 3.4e-5 at 10,000 tenants; at 10,000 tenants it is 9.0e-5 for K=20 and 1.9e-4 for K=32, union bound
-over slices of the exact binomial tail; evaluator K is 1 to 32, realtime K 1 to 8). A slice over its limit evicts and reloads tenants rather than refusing them. A `roleEnv.evaluator` row of the
+over slices of the exact binomial tail; evaluator K and realtime K are each 1 to 32). A slice over its limit evicts and reloads tenants rather than refusing them. A `roleEnv.evaluator` row of the
 same name replaces the rendered value. Read the live limit with `SHOW max_connections` and the
 planned terms in the render inventory (`connectionBudget`).
 

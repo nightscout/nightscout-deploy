@@ -26,7 +26,7 @@ test('rendered map routes canonical IDs with the exact core slice and rejects th
   vm.runInThisContext('(function(require,module){' + ablation + '\n})', {filename: modulePath})(createRequire(modulePath), broken);
 
   function verify(implementation) {
-    for (const k of [1, 2, 3, 7, 8]) {
+    for (const k of [1, 2, 3, 7, 8, 9, 32]) {
       const document = implementation.plan(k, 2).routes;
       assert.equal(document.rule, RULE);
       const routing = implementation.load({ [staticOwnership.MAP]: JSON.stringify(document), NS_REALTIME_STATIC_COUNT: String(k) });
@@ -38,6 +38,12 @@ test('rendered map routes canonical IDs with the exact core slice and rejects th
   verify(staticOwnership);
   assert.throws(() => verify(broken.exports), /EDGE_CORE_BUCKET_PARITY/);
   verify(staticOwnership);
+  // Realtime K is 1..32 (C5(6)): the socket-edge loads K 32 under the longest namespace and refuses K 33.
+  const longest = { version: 1, rule: RULE, count: 32, upstreams: Array.from({ length: 32 }, (_, i) => 'http://realtime-' + i + '.realtime-peers.' + 'n'.repeat(63) + '.svc:19003/') };
+  assert.equal(staticOwnership.load({ [staticOwnership.MAP]: JSON.stringify(longest), NS_REALTIME_STATIC_COUNT: '32' }).route(tenant(0)).consumerOrigin, longest.upstreams[bucket(tenant(0), 32)]);
+  for (const count of ['0', '33', '09', '9x', ''])
+    assert.throws(() => staticOwnership.load({ [staticOwnership.MAP]: JSON.stringify(longest), NS_REALTIME_STATIC_COUNT: count }), /STATIC_REALTIME_ROUTE_MAP/);
+  assert.throws(() => staticOwnership.plan(33, 1), /STATIC_OWNERSHIP_COUNT/);
   const good = staticOwnership.plan(2, 1).routes;
   assert.throws(() => staticOwnership.compile(good, 1), /STATIC_REALTIME_ROUTE_MAP/);
   const routes = staticOwnership.compile(good, 2);

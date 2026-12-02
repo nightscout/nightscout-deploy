@@ -150,7 +150,9 @@
     assert std.length([k for k in std.objectFields(settings) if std.member(forbidden, k)]) == 0 :
       'postgresSettings must not set ' + std.join(', ', forbidden) + ' (the binding owns them)';
     { settings: settings, requests: if tier == null then null else tier.requests,
-      claim: if tier == null then null else tier.claim, nodeSize: if tier == null then null else tier.nodeSize },
+      claim: if tier == null then null else tier.claim, nodeSize: if tier == null then null else tier.nodeSize,
+      appNodeSize: if tier == null then null else std.get(tier, 'appNodeSize', null),
+      roleRequests: if tier == null then {} else std.get(tier, 'roleRequests', {}) },
 
   // PostgreSQL on its own node: the node's selector and a NoSchedule toleration for its taint, added to
   // the run's own tolerations (a capacity pool taint, for example). Refuses any other workload that would
@@ -189,18 +191,27 @@
   // slices.evaluator is the operator override. Neither set: K = 1 (the default). A derived K above 32
   // refuses the render; raise the target or author slices.evaluator. K changes only by a planned
   // restart (C5(3)): a roster change that moves the derived K is a K change.
+  // A postgresSizing tier that carries `slices` (1k and 3k, ruling 2026-12-02, sized for Xeon 8168 on
+  // g-8vcpu-32gb application nodes) supplies each role's K when neither an authored slices value nor
+  // evaluatorTenantsPerSlice sets it.
   config(overrides)::
     local c = std.mergePatch($.defaults, overrides);
     local target = std.get(c, 'evaluatorTenantsPerSlice', null);
     local authoredSlices = std.get(overrides, 'slices', null);
     local authored = std.isObject(authoredSlices) && std.objectHas(authoredSlices, 'evaluator');
+    local authoredRealtime = std.isObject(authoredSlices) && std.objectHas(authoredSlices, 'realtime');
+    local tiers = (import 'postgres-sizing.json').tiers;
+    local tierSlices = if std.isString(c.postgresSizing) && std.objectHas(tiers, c.postgresSizing) then std.get(tiers[c.postgresSizing], 'slices', {}) else {};
     assert target == null || (std.isNumber(target) && target == std.floor(target) && target >= 1) :
       'evaluatorTenantsPerSlice must be null or a positive integer';
     local derived = if target == null then null else std.max(1, std.ceil(c.tenantCount / target));
     assert derived == null || authored || derived <= 32 :
       'evaluatorTenantsPerSlice ' + target + ' at tenantCount ' + c.tenantCount + ' derives evaluator K ' + derived +
       ', above 32: the target must be at least ' + std.ceil(c.tenantCount / 32) + ', or author slices.evaluator';
-    if derived == null || authored then c else c + { slices+: { evaluator: derived } },
+    c + { slices+: {
+      evaluator: if authored then c.slices.evaluator else if derived != null then derived else std.get(tierSlices, 'evaluator', c.slices.evaluator),
+      realtime: if authoredRealtime then c.slices.realtime else std.get(tierSlices, 'realtime', c.slices.realtime),
+    } },
 
   raw(overrides):: {
     local c = $.config(overrides),
@@ -916,13 +927,16 @@
     local budget = import 'connection-budget.libsonnet';
     local plan = budget.plan(c);
     // Planned requests: the evaluator from its owned tenants, PostgreSQL from max_connections.
-    local typical = (import 'typical-requests.json') + {
+    // A 1k or 3k tier's roleRequests (per-slice use at the ruled K) replace the typical request; authored
+    // resources still win. The evaluator's memory stays the residentMax plan.
+    local tier = $.postgresSizing(c);
+    local roleRequests = if tier == null then {} else tier.roleRequests;
+    local typical = std.mergePatch(import 'typical-requests.json', roleRequests) + {
       evaluator+: { memory: budget.quantity(plan.evaluator.memoryRequestMiB) },
       postgres+: { memory: budget.quantity(budget.mib(super.memory) + plan.postgresMemoryMiB) },
     };
     assert std.member(['limits-v1', 'requests-v1'], c.resourceAccounting) : 'unknown resource accounting';
     // A tier's requests, never below the planned memory (max_connections and /dev/shm).
-    local tier = $.postgresSizing(c);
     local sizedPostgres = if tier == null || tier.requests == null then typical.postgres else typical.postgres + {
       cpu: tier.requests.cpu,
       memory: budget.quantity(std.max(budget.mib(tier.requests.memory), budget.mib(typical.postgres.memory))),
@@ -1023,7 +1037,7 @@
         placement: c.placement,
         placementByWorkload: c.placementByWorkload,
         [if c.postgresSizing != null then 'postgresSizing']: { tier: c.postgresSizing, nodeSize: $.postgresSizing(c).nodeSize,
-          claim: $.postgresSizing(c).claim, settings: $.postgresSizing(c).settings },
+          claim: $.postgresSizing(c).claim, settings: $.postgresSizing(c).settings, appNodeSize: $.postgresSizing(c).appNodeSize },
         [if c.postgresNode != null then 'postgresNode']: c.postgresNode,
         seed: { script: 'scripts/secrets.sh seed', environment: { [if c.slices.evaluator > 1 then 'NS_EVALUATOR_WORKERS']: std.toString(c.slices.evaluator), NS_INPUT_TRANSPORT: c.inputTransport,
                                                                  [if (import 'vcpool.libsonnet').enabled(c) then 'NS_VCPOOL']: '1' },
