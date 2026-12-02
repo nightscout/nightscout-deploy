@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # Drill: a tenant-local restore is interrupted, and the operator's `resume` reopens the tenant.
-# Runbooks: ../runbooks/role-death-mid-operation.md and ../runbooks/lost-acknowledgement.md
-#   drill-restore-resume.sh operator-death-in-transaction | operator-death-after-data-commit |
-#                           participant-death | lost-acknowledgement
+# Runbook: ../runbooks/role-death-mid-operation.md
+#   drill-restore-resume.sh operator-death-in-transaction | operator-death-after-data-commit
+# (The participant-death and lost-acknowledgement modes are deleted with the retired cohort
+# acknowledgement; see drill-restore-interruption.sh.)
 # It runs drill-restore-interruption.sh for the mode (which ends with tenant A held closed), then
 # inspects, resumes and checks what clients and the other tenant see.
 # NS_DRILL_SKIP_RESUME=1 leaves the resume out (the control: the reopened steps must then fail).
 set -euo pipefail
 mode=${1:?mode}
 case "$mode" in
-  operator-death-in-transaction|participant-death) want_case=before-data; want_audit=suspended ;;
-  operator-death-after-data-commit|lost-acknowledgement) want_case=data-replaced; want_audit=restored ;;
+  operator-death-in-transaction) want_case=before-data; want_audit=suspended ;;
+  operator-death-after-data-commit) want_case=data-replaced; want_audit=restored ;;
   *) echo 'DRILL_USAGE' >&2; exit 64 ;;
 esac
 "$(dirname "$0")/drill-restore-interruption.sh" "$mode" || { printf '{"drill":"restore-resume:%s","result":"fail","reason":"the interruption drill did not end with the tenant held closed"}\n' "$mode"; exit 1; }
@@ -27,16 +28,6 @@ claim=$(echo "$seen" | field claimId)
 step inspect-case "\"$(echo "$seen" | field interrupted)\"" "\"$want_case\""
 step inspect-resumable "$(echo "$seen" | field resumable)" true
 step inspect-writes-nothing "\"$(window "$tenant")\"" '"suspended|true|true"'
-
-if [ "$mode" = participant-death ]; then
-  # Every role must answer now: with one role stopped the resume is refused and nothing changes.
-  "$stack" compose stop realtime >/dev/null 2>&1
-  down=$(operator_cli rr-down resume --tenant "$tenant" --claim "$claim" || true)
-  printf '{"drill":"%s","step":"resume-refusal-with-a-role-stopped","observed":"%s"}\n' "$drill" "$(echo "$down" | field error)"
-  step resume-refused-with-a-role-stopped "\"$( [ -n "$(echo "$down" | field error)" ] && echo refused || echo accepted)\"" '"refused"'
-  step still-closed-with-a-role-stopped "\"$(window "$tenant" | cut -d'|' -f1)\"" '"suspended"'
-  "$stack" compose up -d --no-build --pull never --wait --wait-timeout 120 realtime >/dev/null 2>&1
-fi
 
 if [ "${NS_DRILL_SKIP_RESUME:-}" != 1 ]; then
   result=$(operator_cli rr-resume resume --tenant "$tenant" --claim "$claim" || true)

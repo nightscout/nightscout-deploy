@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Drill: a tenant-local restore interrupted at a known phase. Runbooks:
-# ../runbooks/role-death-mid-operation.md and ../runbooks/lost-acknowledgement.md
-#   drill-restore-interruption.sh operator-death-in-transaction | operator-death-after-data-commit |
-#                                 participant-death | lost-acknowledgement
+# Drill: a tenant-local restore whose operator dies at a known phase. Runbook:
+# ../runbooks/role-death-mid-operation.md
+#   drill-restore-interruption.sh operator-death-in-transaction | operator-death-after-data-commit
+# The restore operator is the only process a restore waits on: serving roles take no part and send no
+# acknowledgement (core C6(5), decision restore-suspend-drain-replace: the cohort invalidate after the
+# data commit is retired; roles drop what they cached when they read the new generation). The former
+# participant-death and lost-acknowledgement modes encoded that retired step and are deleted.
 # Every mode ends with tenant A held closed and this script STOPPING there: it never clears the
 # suspension, replays the restore or reopens the tenant. Recovery is a person's decision.
 # NS_DRILL_SKIP_FAULT=1 runs the same assertions without injecting the fault (the control: the
@@ -13,8 +16,6 @@ source "$(dirname "$0")/lib.sh"
 case "$mode" in
   operator-death-in-transaction)   phase=row;       want_audit=suspended ;;
   operator-death-after-data-commit) phase=committed; want_audit=restored ;;
-  participant-death)               phase=row;       want_audit=${NS_DRILL_EXPECT_AUDIT:-suspended} ;;
-  lost-acknowledgement)            phase=committed; want_audit=restored ;;
   *) echo 'DRILL_USAGE' >&2; exit 64 ;;
 esac
 name=ri; fresh $name
@@ -29,17 +30,9 @@ wait_file "$drill_state/$name.hold-$phase" 60 || { wait || true
 # While A is held: the other tenant keeps working.
 step other-tenant-writes-while-held "$(driver ri-b1 progress $name | field pass)" true
 if [ "${NS_DRILL_SKIP_FAULT:-}" != 1 ]; then
-  case "$mode" in
-    operator-death-*) docker kill "$operator_name" >/dev/null ;;
-    participant-death) docker kill "$(container realtime)" >/dev/null ;;
-    lost-acknowledgement) docker pause "$(container realtime)" >/dev/null ;;
-  esac
+  docker kill "$operator_name" >/dev/null
 fi
 touch "$drill_state/$name.release"; wait || true
-outcome=$(field error < "$drill_state/$name.restore-out" || true)
-case "$mode" in operator-death-*) ;; *) printf '{"drill":"%s","step":"restore-refusal","observed":"%s","cause":"%s"}\n' "$drill" "$outcome" "$(field cause < "$drill_state/$name.restore-out")" ;; esac
-[ "$mode" = lost-acknowledgement ] && [ "${NS_DRILL_SKIP_FAULT:-}" != 1 ] && docker unpause "$(container realtime)" >/dev/null
-[ "$mode" = participant-death ] && [ "${NS_DRILL_SKIP_FAULT:-}" != 1 ] && "$stack" compose up -d --no-build --pull never --wait --wait-timeout 120 realtime >/dev/null 2>&1
 
 # Persisted state, as the operator reads it.
 step window-claim-and-digest-retained "\"$(window "$tenant")\"" '"suspended|true|true"'

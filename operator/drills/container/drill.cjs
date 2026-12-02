@@ -61,8 +61,7 @@ async function hold (name, phase, ms) {
 }
 
 // The shipping restore, optionally held inside the data transaction (`row`: suspension is
-// committed, restored rows are not) or after the data commit and before the participants'
-// invalidation acknowledgements (`committed`).
+// committed, restored rows are not) or after the data commit and before activation (`committed`).
 async function restore (name, options) {
   const { config } = context(), expectation = load(name, '.expect.json');
   const digest = options['--digest'] || expectation.digest;
