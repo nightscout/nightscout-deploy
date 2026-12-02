@@ -53,14 +53,20 @@ provision-lost-acknowledgement|provision-admin-death)
   step no-half-admitted-tenant "$(incomplete "$prefix")" 0
   step root-custody-received "$(custody "$prefix")" 0
   printf '{"drill":"%s","step":"admitted-without-custody","observed":%s}\n' "$drill" "$committed"
-  # The allowed retry: the same request, same ids. It must not issue a second root secret.
-  retry=$(client pv-op2 deploy/multitenant/prime.js add 2>&1 | field error || true)
-  step retry-refuses-missing-custody "\"$retry\"" '"PRIMER_CREDENTIAL_NOT_RETURNED"'
+  # The allowed retry: the same request, same ids (the tenant id is the idempotency key). The killed
+  # client left its roster lock; the retry takes it over once it is stale. Tenants already admitted are
+  # answered `existing` with a data JWT and are saved from it; no second root secret is issued.
+  out=$(client pv-op2 deploy/multitenant/prime.js add 2>&1 || true); retry=$(echo "$out" | field state); [ -n "$retry" ] || retry=$(echo "$out" | field error)
+  step retry-completes "\"$retry\"" '"synthetic-tenants-usable"'
+  step roster-holds-every-requested-tenant "$(node -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).tenants.filter(t=>t.id.startsWith(process.argv[2]));process.stdout.write(String(r.filter(t=>t.jwt).length))' "$state/primer/tenants.json" "$prefix")" "$count"
   step all-requested-admitted-after-retry "$(registry_count "$prefix")" "$count"
   step no-half-admitted-tenant-after-retry "$(incomplete "$prefix")" 0
   step custody-only-for-tenants-created-by-retry "$(custody "$prefix")" $((count - committed))
   step seed-tenant-unaffected "$(sql "SELECT count(*) FROM nsdemo_registry.tenant_registry WHERE state='active' AND tenant_id::text NOT LIKE '$prefix%'")" "${NS_DRILL_OTHER_TENANTS:-2}"
   rm -f "$state/primer/add.json"
+  # The batch's rows are not operator inputs: every later ops call republishes the roster and refuses a row
+  # without a data token (a tenant answered `existing` is saved from its JWT alone), so drop them here.
+  node -e 'const fs=require("node:fs"),f=process.argv[1],r=JSON.parse(fs.readFileSync(f,"utf8"));r.tenants=r.tenants.filter(t=>!t.id.startsWith(process.argv[2]));fs.writeFileSync(f,JSON.stringify(r)+"\n",{mode:0o600})' "$state/primer/tenants.json" "$prefix"
   # Observation, not pass/fail (it depends on timing): a tenant-local restore attempted straight
   # after provisioning activity. What matters is that a refusal here leaves the tenant open.
   fresh pv; seed_tenant=$(driver pv-seed seed pv | field tenant)

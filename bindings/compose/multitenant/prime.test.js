@@ -4,7 +4,7 @@
 // responses, no tenant DATA API call. Synthetic ids, hosts and tokens only.
 const { test } = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http'), crypto = require('node:crypto');
-const { provision, prime, diagnostic, BATCH, ATTEMPTS } = require('./prime');
+const { lockTiming, provision, prime, diagnostic, BATCH, ATTEMPTS } = require('./prime');
 
 const id = n => '10000000-0000-4000-8000-' + String(n + 1).padStart(12, '0');
 const seed = count => Array.from({ length: count }, (_, n) => ({ id: id(n), hosts: ['tenant-' + n + '.example.test'], issueRootSecret: true }));
@@ -125,4 +125,21 @@ test('a retryable refusal that persists stops after the bounded attempts with it
       assert.equal(calls.length, ATTEMPTS);
       assert.deepEqual(roster(dir).tenants.map(row => row.id), [id(1)]);
     });
+});
+
+test('the lock of a primer killed mid-run goes stale and the retry takes over; a lock kept fresh is honoured', async () => {
+  await admin(call => ({ body: { results: call.body.tenants.map(created) } }), async (config, dir) => {
+    const lock = path.join(dir, 'prime.lock'), saved = { ...lockTiming };
+    Object.assign(lockTiming, { staleMs: 300, refreshMs: 50 });
+    try {
+      fs.writeFileSync(lock, JSON.stringify({ version: 1, pid: 7, nonce: 'dead' }) + '\n');
+      const keeper = setInterval(() => fs.utimesSync(lock, new Date(), new Date()), 50);
+      await assert.rejects(provision({ ...config, seed: seed(1) }, dir), { code: 'PRIMER_STATE_IN_USE' });
+      clearInterval(keeper);
+      assert.ok(fs.existsSync(lock), 'the live owner keeps its lock');
+      const old = new Date(Date.now() - 3600000); fs.utimesSync(lock, old, old);
+      assert.deepEqual(await provision({ ...config, seed: seed(1) }, dir), { state: 'synthetic-tenants-usable', tenants: 1 });
+      assert.deepEqual(fs.readdirSync(dir).sort(), ['tenants.json'], 'the lock is released after the run');
+    } finally { Object.assign(lockTiming, saved); }
+  });
 });

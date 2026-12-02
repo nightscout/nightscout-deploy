@@ -184,7 +184,7 @@ deployment signing secret on both `created` and `existing`. If a batch response 
 lost before the roster write, the retry's `existing` answers are saved from their JWT
 (no `dataToken`); only a tenant answered with no credential at all refuses with
 `PRIMER_CREDENTIAL_NOT_RETURNED` and their count. One
-process owns the directory through `prime.lock`. Diagnostics carry codes and
+process owns the directory through `prime.lock`, which it refreshes while it runs; the lock of a killed primer goes stale after about 10 seconds and the next primer takes it over. Diagnostics carry codes and
 counts only.
 
 ## Credentials and initialization
