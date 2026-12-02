@@ -14,8 +14,19 @@ port=$(sed -n 's/^NS_DEMO_PORT=//p' "$NS_DRILL_CORE/deploy/multitenant/.env")
 edge() { curl -s -o /dev/null -m 10 -w '%{http_code}' -H "Host: $1.example.test" "http://127.0.0.1:$port/api/v1/status.json" || true; }
 observe() { printf '{"drill":"%s","observe":"%s","value":"%s"}\n' "$drill" "$1" "$2"; }
 # The role's own health command, run now (the container health status lags it by interval x retries).
-# (the shipping healthcheck, `nightscout healthcheck --endpoint ready --socket <role socket>`; tenant-admin, api, realtime, evaluator)
-health_exit() { docker exec "$(container "$1")" node bin/nightscout.js healthcheck --endpoint ready --socket "/run/ns-ipc/$1.sock" >/dev/null 2>&1; echo $?; }
+# It is the container's configured healthcheck, read from the container: the writer-driven profile
+# serves realtime and evaluator on a TCP port (`--url`), not on /run/ns-ipc/<role>.sock, so a fixed
+# socket path answered ENOENT (exit 1) whatever the role's state. A container that is not running
+# (restarting) answers non-zero too: not ready.
+health_exit() {
+  local c; c=$(container "$1")
+  local -a cmd; mapfile -t cmd < <(docker inspect --format '{{json .Config.Healthcheck.Test}}' "$c" 2>/dev/null |
+    node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let t;try{t=JSON.parse(s)}catch{t=null};if(Array.isArray(t)&&t[0]==="CMD")process.stdout.write(t.slice(1).join("\n"))})')
+  [ "${#cmd[@]}" -gt 0 ] || { echo 127; return; }
+  docker exec "$c" "${cmd[@]}" >/dev/null 2>&1; echo $?
+}
+# Restart count and start time of each role, for the record when a role was restarted.
+restarts() { for role in api realtime evaluator tenant-admin admin ui nginx; do printf '%s=%s ' "$role" "$(docker inspect --format '{{.RestartCount}}' "$(container "$role")")"; done; }
 started() { for role in api realtime evaluator tenant-admin admin ui nginx; do docker inspect --format '{{.State.StartedAt}}' "$(container "$role")"; done | tr '\n' ' '; }
 health() { docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$(container "$1")" 2>/dev/null || echo absent; }
 name=dp; fresh $name; driver dp-seed seed $name >/dev/null
@@ -53,14 +64,23 @@ postgres-restart|postgres-outage)
   # Core decision datastore-loss-recover-in-place: every role reports itself unhealthy while it
   # cannot admit a tenant operation, re-admits the restarted database and serves again in the
   # same process. No role is restarted here; the started-at times prove it.
-  started_before=$(started)
+  started_before=$(started) restarts_before=$(restarts)
   if [ "$mode" = postgres-outage ]; then
     "$stack" compose stop postgres >/dev/null 2>&1
-    sleep "${NS_DRILL_OUTAGE_SECONDS:-25}"
-    step api-health-check-fails-while-database-is-down "$(health_exit api)" 1
-    step realtime-health-check-fails-while-database-is-down "$(health_exit realtime)" 1
-    step evaluator-health-check-fails-while-database-is-down "$(health_exit evaluator)" 1
-    step tenant-admin-health-check-fails-while-database-is-down "$(health_exit tenant-admin)" 1
+    stopped=$(date +%s)
+    # Each role withdraws after three consecutive failed datastore probes (ruling 2026-12-01); a failed
+    # probe can itself take seconds (an unresolvable host), so wait for each check to fail, bounded.
+    declare -A down=()
+    while [ "$(( $(date +%s) - stopped ))" -lt "${NS_DRILL_OUTAGE_SECONDS:-60}" ]; do
+      # 127: no health command could be read, which is not a failed check.
+      for role in api realtime evaluator tenant-admin; do [ -n "${down[$role]:-}" ] || case "$(health_exit "$role")" in 0|127) ;; *) down[$role]=$(( $(date +%s) - stopped )) ;; esac; done
+      [ "${#down[@]}" = 4 ] && break
+      sleep 1
+    done
+    for role in api realtime evaluator tenant-admin; do
+      observe "$role-seconds-until-health-check-fails" "${down[$role]:-not-within-${NS_DRILL_OUTAGE_SECONDS:-60}}"
+      step "$role-health-check-fails-while-database-is-down" "$([ -n "${down[$role]:-}" ] && echo 1 || echo 0)" 1
+    done
     observe edge-status-while-down "$(edge one)"
     "$stack" compose start postgres >/dev/null 2>&1
   else
@@ -76,6 +96,7 @@ postgres-restart|postgres-outage)
     done
   fi
   observe seconds-until-roles-healthy-and-edge-answers "$(( $(date +%s) - back ))"
+  observe role-restart-counts "before: $restarts_before after: $(restarts)"
   step no-role-restarted "\"$( [ "$(started)" = "$started_before" ] && echo same-processes || echo restarted)\"" '"same-processes"'
   step api-health-check-passes "$(health_exit api)" 0
   observe edge-status "$(edge one)"
