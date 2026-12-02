@@ -9,11 +9,19 @@
     "client backends of 946. The 5k and 1k figures are scaled from 10k (read-derived) and must be confirmed by the ladder.",
     "checkpoint_timeout is 30min in every tier (maintainer approval 2026-11-30, round-5 delta): lane WV measured full-page images at 83 % of clinical WAL, and a longer interval is predicted to remove about half of them (read-derived, to be confirmed by K5); crash recovery replays up to twice as much WAL.",
     "The 3k tier (round-6 paid readiness run, blocker B7) keeps the server settings K5 ran at 3k (the 1k tier's) and sizes CPU, not memory. Measured, K5 rerun k5r (2,690 served + 300 followers, evaluator and realtime K 3, workstation cores): PostgreSQL 1.63 cores steady and 2.55 in the rolling-restart segment, 36.2k pages/s with 65k blocks read in 592 s, WAL 10.1 MB per active tenant-day (about 0.63 GB per 30-min checkpoint, under max_wal_size), 5.2 GiB working set, 14.5 GiB restored database. Measured, L-DEEP: T2/T3 held for deep and shallow tenants at the g-4vcpu-16gb data-to-RAM ratio, so memory does not set the tier. Read-derived, capacity model at K 3/6 on DOKS g- nodes (platform factor 1.5, assumed): 2.59 cores nominal and 3.49 at planned peak, 0.87 of a g-4vcpu-16gb node against the 0.8 planning margin and 0.44 of g-8vcpu-32gb, hence the g-8 node and a 4-core request (the restart-segment peak at that factor). The claim follows the storage projection's no-history rule (maintainer ruling 2026-12-02): twelve months of growth at 263.8 kB per tenant-day plus the hot device-status rows, plus 1.5 times the tier's max_wal_size, rounded up to 10 GiB (3k 300 GiB, 1k 110 GiB; 5k and 10k from the same rule, read-derived). It does not include migrated history; see the README.",
-    "nodeSize is the DigitalOcean slug the tier is written for; it is recorded, not enforced (the node pool is operator-made)."
+    "nodeSize is the DigitalOcean slug the tier is written for; it is recorded, not enforced (the node pool is operator-made).",
+    "slices and appNodeSize (1k and 3k only; maintainer ruling 2026-12-02, alignment execution log 6af8c1b3e0 item 3, from the",
+    "launch-2b sizing refit): the application K each tier defaults to on g-8vcpu-32gb application nodes, sized for the slower",
+    "Xeon 8168 that a DigitalOcean g- pool may draw. Read-derived from the measured launch-2b slices: evaluator K is set by T1 at",
+    "planned peak (1.5 assumed), realtime K by priming within 120 s after a planned restart (C5(3)). An authored slices value or",
+    "evaluatorTenantsPerSlice wins over the tier. On an 8358-class pool 3k needs evaluator 4 and realtime 6. 5k and 10k carry no",
+    "slices (no ruling); their K is authored."
   ],
   "tiers": {
     "1k": {
       "nodeSize": "g-4vcpu-16gb",
+      "appNodeSize": "g-8vcpu-32gb",
+      "slices": { "evaluator": 2, "realtime": 3 },
       "requests": { "cpu": "2500m", "memory": "8Gi" },
       "claim": "110Gi",
       "settings": {
@@ -37,6 +45,8 @@
     },
     "3k": {
       "nodeSize": "g-8vcpu-32gb",
+      "appNodeSize": "g-8vcpu-32gb",
+      "slices": { "evaluator": 6, "realtime": 9 },
       "requests": { "cpu": "4", "memory": "8Gi" },
       "claim": "300Gi",
       "settings": {

@@ -163,7 +163,7 @@
       "additionalProperties": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,32}$" }
     },
     "postgresSizing": {
-      "description": "PostgreSQL tier from lib/ns/postgres-sizing.json (settings, requests, claim); null keeps the image defaults.",
+      "description": "PostgreSQL tier from lib/ns/postgres-sizing.json (settings, requests, claim; 1k and 3k also default evaluator and realtime K when not authored); null keeps the image defaults.",
       "enum": [null, "1k", "3k", "5k", "10k"]
     },
     "postgresDataChecksums": {
@@ -371,7 +371,7 @@
         "realtime": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 8,
+          "maximum": 32,
           "description": "Realtime K: StatefulSet replicas and NS_SLICE_COUNT."
         },
         "evaluator": {

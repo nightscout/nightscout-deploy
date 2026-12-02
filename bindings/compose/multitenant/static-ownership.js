@@ -6,7 +6,11 @@ const { bucket, RULE } = require('../../lib/pool-membership/slice');
 const replicas = require('./replicas');
 const MAP = 'NS_REALTIME_STATIC_ROUTE_MAP';
 const PROFILE = 'static-ownership-plan';
-const MAX_WORKERS = 8;
+// Realtime K is 1..32 (C5(6); ruling 2026-12-02 raised it from 8). The Compose
+// selection (realtime-workers.js) keeps its own workstation bound of 8.
+const MAX_WORKERS = 32;
+// The route map at K 32 under a 63-character namespace is 3,605 bytes.
+const MAX_MAP_BYTES = 4096;
 
 function count(value) {
   if (!Number.isSafeInteger(value) || value < 1 || value > MAX_WORKERS) throw new TypeError('STATIC_OWNERSHIP_COUNT');
@@ -60,8 +64,9 @@ function compile(value, expectedCount) {
 
 function load(source) {
   const raw = source[MAP];
-  if (typeof raw !== 'string' || Buffer.byteLength(raw) > 2048 ||
-      !/^[1-8]$/.test(source.NS_REALTIME_STATIC_COUNT || '')) throw new TypeError('STATIC_REALTIME_ROUTE_MAP');
+  const k = source.NS_REALTIME_STATIC_COUNT;
+  if (typeof raw !== 'string' || Buffer.byteLength(raw) > MAX_MAP_BYTES ||
+      typeof k !== 'string' || !/^[1-9][0-9]?$/.test(k) || Number(k) > MAX_WORKERS) throw new TypeError('STATIC_REALTIME_ROUTE_MAP');
   // Upstreams are the owners in ordinal order: Compose service names, or Kubernetes Pod DNS names.
   return compile(JSON.parse(raw), Number(source.NS_REALTIME_STATIC_COUNT));
 }

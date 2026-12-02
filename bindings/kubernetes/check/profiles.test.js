@@ -286,13 +286,13 @@ test('evaluator V8 heap ceiling: 10k tenants at K=20 (realtime K=8) renders its 
   assert.equal(evaluator.resources.requests.memory, '4461Mi', 'ceil(1483 + 4.97 x 599)');
   assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=5621', 'deploy/multitenant/entrypoint.js', 'evaluator']);
   assert.equal(evaluator.resources.limits, undefined, 'requests only, no limit');
-  // Red control for the raised bound: K=33 is refused; realtime keeps 1..8.
+  // Red control for the raised bound: K=33 is refused for either role (C5(6): each 1..32).
   const over = render({ tenantCount: 10000, slices: { evaluator: 33, realtime: 8 } });
   assert.notEqual(over.status, 0);
   assert.match(over.error, /slices.evaluator must be an integer 1..32/);
-  const realtime = render({ tenantCount: 10000, slices: { evaluator: 20, realtime: 9 } });
+  const realtime = render({ tenantCount: 10000, slices: { evaluator: 20, realtime: 33 } });
   assert.notEqual(realtime.status, 0);
-  assert.match(realtime.error, /slices.realtime must be an integer 1..8/);
+  assert.match(realtime.error, /slices.realtime must be an integer 1..32/);
   // The memory plan alone (connection-budget.libsonnet) agrees with the render.
   const plan = evalPlan({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 20, realtime: 8 } });
   assert.equal(plan.residentMax, 599);
