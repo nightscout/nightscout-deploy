@@ -120,6 +120,13 @@ groups:
         annotations:
           summary: "PostgreSQL is not answering the exporter"
           runbook: docs/30-design/tenancy/operations-runbook.md#postgresql-restart-and-failover
+      - alert: PostgresVolumeUsageHigh
+        expr: max by (persistentvolumeclaim) (kubelet_volume_stats_used_bytes{persistentvolumeclaim="data-postgres-0"} / kubelet_volume_stats_capacity_bytes{persistentvolumeclaim="data-postgres-0"}) > 0.70
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "PostgreSQL data volume {{ $labels.persistentvolumeclaim }} is more than 70% full. Grow the volume online now: about 30% is left, which at the projected growth is months, not days. A full volume stops PostgreSQL, and every site on it."
+          runbook: bindings/kubernetes/README.md#sizing-the-postgresql-volume
       - alert: PostgresConnectionsNearLimit
         expr: sum by (pod) (pg_stat_activity_count) / max by (pod) (pg_settings_max_connections) > 0.85
         for: 5m
