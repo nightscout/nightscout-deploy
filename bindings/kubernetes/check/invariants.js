@@ -263,7 +263,7 @@ function checks (all, inventory, composeDir, envMain) {
   run('k-change-sets', fail => {
     // K-CHANGE-A1: a K change is one apply that creates the new set and `tk prune` removes the old, so each
     // sliced StatefulSet is named for its K and carries the slices label in its selector, Pod template and
-    // PodDisruptionBudget; Services and the spread select by component only and span both sets; every
+    // PodDisruptionBudget, and the spread selects its own set; Services select by component only and span both sets; every
     // address a role derives names the set (evaluator-k<K>-<i>, realtime-k<K>-<i>).
     const label = 'nightscout.org/slices';
     for (const role of ['evaluator', 'realtime']) {
@@ -274,7 +274,8 @@ function checks (all, inventory, composeDir, envMain) {
       if (w.spec.selector.matchLabels[label] !== k || podLabels(w)[label] !== k) fail(id(w) + ' selector and Pod template must carry ' + label + '=' + k);
       const pdb = all.find(m => m.kind === 'PodDisruptionBudget' && m.metadata.name === w.metadata.name);
       if (!pdb || pdb.spec.selector?.matchLabels?.[label] !== k) fail(id(w) + ' needs a PodDisruptionBudget of the same name that selects ' + label + '=' + k);
-      for (const t of w.spec.template.spec.topologySpreadConstraints || []) if (label in (t.labelSelector?.matchLabels || {})) fail(id(w) + ' spread must select by component only, so it spans both sets');
+      // The default spread selects its own set (component + slices label), so a new set does not count the old one.
+      for (const t of w.spec.template.spec.topologySpreadConstraints || []) if ((t.labelSelector?.matchLabels || {})[label] !== k) fail(id(w) + ' spread must select its own set (' + label + '=' + k + '), so a new set spreads on its own');
       for (const svc of services) if (selects(svc.spec.selector, podLabels(w)) && label in svc.spec.selector) fail(id(svc) + ' must select by component only, so it spans both sets');
       const addr = (c, name) => (c.env || []).find(e => e.name === name)?.value;
       for (const host of workloads) for (const c of podSpec(host).containers || []) {

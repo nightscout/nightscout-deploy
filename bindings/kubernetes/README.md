@@ -24,7 +24,7 @@ operator-supplied, verified registry references or another explicitly qualified 
 
 | Source capability | Kubernetes binding |
 |---|---|
-| API, realtime, evaluator, tenant-admin | api: a Deployment, RollingUpdate (Kubernetes defaults), `apiReplicas` (2–16) replicas, a PodDisruptionBudget. tenant-admin: one Deployment, Recreate, one replica. evaluator, realtime: StatefulSets (slice = pod index), each with a PodDisruptionBudget (maxUnavailable 1) and a default hostname topology spread (maxSkew 1, ScheduleAnyway; an authored placement `topologySpreadConstraints` replaces it). Private HTTP between roles |
+| API, realtime, evaluator, tenant-admin | api: a Deployment, RollingUpdate (Kubernetes defaults), `apiReplicas` (2–16) replicas, a PodDisruptionBudget. tenant-admin: one Deployment, Recreate, one replica. evaluator, realtime: StatefulSets (slice = pod index), each with a PodDisruptionBudget (maxUnavailable 1) per set and a default hostname topology spread per set (maxSkew 1, ScheduleAnyway, selecting component plus the slices label; an authored placement `topologySpreadConstraints` replaces it). Private HTTP between roles |
 | PostgreSQL | Explicit supplied image digest and the source connection settings; image entrypoint retained for initdb |
 | Source bootstrap | Explicit no-retry Job with a finite deadline; consumes seeded credentials and creates roles, schemas and Vault tokens; each role mounts its scoped credential Secret |
 | API Vault policy | Kubernetes-auth helper imports the source-created policy and adapts the supported tokenFile; projected audience-bound token feeds the native Vault Agent sidecar |
@@ -114,11 +114,14 @@ What changes in the render when `slices.evaluator` or `slices.realtime` changes:
 
 - The StatefulSet is a different object: `evaluator-k<K>` / `realtime-k<K>`. Its selector, Pod template and
   PodDisruptionBudget (named the same) carry the label `nightscout.org/slices: "<K>"`, so the old and the new
-  Pods never share a selector. Services, NetworkPolicies and the hostname spread select by component only and
-  span both sets.
+  Pods never share a selector. Services and NetworkPolicies select by component only and span both sets. The
+  hostname spread selects its own set (component plus the slices label), so the new set spreads on its own: a
+  spread that counted the old set put both new Pods of a K 3 to 2 change on one node (K-CHANGE-A1 drill,
+  n = 1).
 - Every address names the set: `NS_EVALUATOR_SLICE_URL` and `NS_REALTIME_SLICE_URL`, the evaluator's
   `NS_REALTIME_SLICE_PEERS`, and the socket-edge route map upstreams.
-- The connection budget holds both sets (below), and so does the namespace quota.
+- PostgreSQL keeps one Pod template across a K change inside a tier (below), and the namespace quota allows
+  the old set.
 
 Procedure, run from this directory with the same inputs except the new K:
 
@@ -141,19 +144,26 @@ K-CHANGE-DRILL reports the measured pause.
   --help` lists no prune flag, and `tk prune <path>` is a separate command. A GitOps applier with prune
   enabled does it in one step. Skipping `tk prune` is safe, but leaves the new set waiting unready while
   the old set keeps serving every tenant; run `tk prune` to complete the change.
-- **K down needs `previousSlices`.** Set `previousSlices: {evaluator: <old K>, realtime: <old K>}` (either
-  key) in the inputs for an apply that lowers K, and remove it after the prune. It sizes the connection budget
-  and the namespace quota for the old set that is still running. A K that rises, or stays, is covered without it.
-- **PostgreSQL restarts.** `max_connections` is rendered from the connection budget into the PostgreSQL
-  StatefulSet, so a K change that moves the budget also changes its Pod template and restarts PostgreSQL
-  once with that apply. Pin `postgresMaxConnections` to the larger Ks' budget to avoid it.
+- **PostgreSQL restarts only on a tier change (or a K above the tier ceiling).** `max_connections` is in the
+  PostgreSQL Pod template. A tier that carries `slices` (1k, 3k) renders it from the connection budget at
+  2 x the tier's own K per role (`kChangeCeilingFactor`; the tier's constant: 1k 4 and 4, 3k 12 and 6), so any
+  K change whose steady budget fits that value renders the same PostgreSQL Pod template and leaves PostgreSQL
+  running; `previousSlices` is not an input. Still restarting PostgreSQL: a change of tier, of `apiReplicas`,
+  of `pools`, of vcpool, an authored or changed `postgresMaxConnections`, and a K whose budget exceeds the tier
+  value (the render refuses, naming the tier; raise `postgresMaxConnections` and accept one restart). With no
+  tier, or a tier without `slices` (5k, 10k), `max_connections` still follows K, so every K change restarts it:
+  pin `postgresMaxConnections` to the larger K's budget first.
+- **K down and the quota.** The namespace quota allows each sliced set its own copies plus the larger of its
+  own and the ceiling (the tier's 2 x K, else 2 x the rendered K), so a K down from inside a tier's ceiling
+  applies as it stands. Without a tier, a K down by more than half in one change (8 to 2) exceeds the quota
+  and the new Pods are refused: step down in halves or pin the namespace's quota by hand.
 - **Compose** has no StatefulSet: a K change there is a re-render and `docker compose up --remove-orphans`.
 
-**Connection budget.** Between `tk apply` and `tk prune` the old set serves at its full pools while the new
-set waits with what an unready Pod has already opened: the operation pool, the registry's 2, the one owner
-attempt, and for the evaluator its read pool (`kChangeOverlap` in the inventory; read-derived at core
-`1978ffd29`, so the K-CHANGE-DRILL reads connections back against it). The old Pods' transient
-connections are counted too. The budget is the larger of the steady set and this overlap, never two steady sets.
+**Connection budget.** There is no separate overlap term. A waiting new Pod held 3 connections in the drill
+(n = 1: S1 3 x 3, S2 2 x 3; the old term budgeted 13 per Pod), the budget counts every Pod at its pool
+maximum, and the drill's client backends peaked at 121 against `max_connections` 425. Read-derived limit: an old
+set at the tier ceiling beside a new set of 3 connections per Pod is up to 3 x the ceiling above the budget at
+the ceiling; those are pool maximums, never all open at once.
 
 ## PostgreSQL sizing and its own node
 
@@ -301,7 +311,8 @@ three transient health and readiness clients per serving Pod, the three superuse
 clinical slots (`reserved_connections`). It is never below 140. Pool sizes are inputs
 (`{"pools": {"api": 4, "realtime": 4, "evaluator": 4, "operation": 8, "read": 2}}`, the core
 defaults) and reach each role as `NS_POOL_<ROLE>_MAX`. With 2 api replicas and evaluator and realtime
-K = 1, 2, 4 and 8 the budget is 205, 248, 334 and 506. An explicit `postgresMaxConnections` (44 to
+K = 1, 2, 4 and 8 the budget is 205, 248, 334 and 506. A tier with `slices` (1k, 3k) renders the budget at 2 x its own K per role instead, so a K change inside that
+ceiling does not move it (see Changing K); a render above it refuses. An explicit `postgresMaxConnections` (44 to
 10,000) must hold the budget, or the render refuses. The PostgreSQL memory request adds 2 MiB per
 connection above 140 to its typical request.
 

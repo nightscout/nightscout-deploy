@@ -2,7 +2,9 @@
 // pg-connection-pooler-allowed, stateful-evaluator-resident-window, requests-typical-scheduler-decides).
 //
 //   budget          = Σ over pods (pool max per role) + transient + superuser + clinical reserve
-//   max_connections = budget (never below the PostgreSQL 140/40 default), or an explicit
+//   max_connections = budget (never below the PostgreSQL 140/40 default); a tier with `slices` uses the
+//                     budget at kChangeCeilingFactor x its K per role, so a K change does not restart
+//                     PostgreSQL; or an explicit
 //                     postgresMaxConnections that must hold the budget (an over-budget pool set refuses)
 //   postgres memory request = typical + perConnectionMiB × (max_connections − 140) + /dev/shm
 //                     (/dev/shm = postgresShmMiB + max(1, max_parallel_maintenance_workers) x
@@ -75,6 +77,10 @@
     // when h >= 1.392 x 4.4809 / 4.97 = 1.2541; rounded up to 1.26.
     evaluatorMemory: { baseMiB: 1483, perResidentMiB: 4.97, heapHeadroom: 1.26 },
     residentHeadroomZ: 4.5,
+    // A tier with `slices` sizes max_connections for this multiple of its own K per role (K-CHANGE-A1): a
+    // K change inside it does not restart PostgreSQL. The same multiple bounds the old set the namespace
+    // quota allows during a K change.
+    kChangeCeilingFactor: 2,
   },
 
   local integer(x) = std.isNumber(x) && x == std.floor(x),
@@ -94,7 +100,8 @@
     // Effective maintenance_work_mem (tier settings, then explicit postgresSettings; nightscout.libsonnet
     // postgresSizing), in MiB; PostgreSQL units kB/MB/GB/TB, a bare integer is kB.
     local tierName = std.get(c, 'postgresSizing', null);
-    local tierSettings = if tierName == null then {} else std.get((import 'postgres-sizing.json').tiers, tierName, { settings: {} }).settings;
+    local tiersAll = (import 'postgres-sizing.json').tiers;
+    local tierSettings = if tierName == null then {} else std.get(tiersAll, tierName, { settings: {} }).settings;
     local effective = tierSettings + std.get(c, 'postgresSettings', {});
     local mwm = std.get(effective, 'maintenance_work_mem', null);
     local units = { kB: 1 / 1024, MB: 1, GB: 1024, TB: 1024 * 1024 };
@@ -121,36 +128,37 @@
     // vcpool (vcpool.libsonnet): one Pod when enabled, fixed pools only; absent when off.
     // api rolls with the default 25% surge (api-rolling-update): its surge Pods hold their pools
     // beside the old ones while a rollout runs, so they are in the budget.
-    local pods = { api: api + std.ceil(api / 4), realtime: kr, evaluator: ke, 'tenant-admin': 1, admin: 1 } + (if vc.enabled(c) then { vcpool: vc.pods(c) } else {});
-    local pools = std.foldl(function(s, r) s + pods[r] * perPod[r], std.objectFields(pods), 0);
-    local podCount = std.foldl(function(s, r) s + pods[r], std.objectFields(pods), 0);
-    // K change overlap (K-CHANGE-A1): between `tk apply` and `tk prune` the old set (K old, previousSlices
-    // or, when not stated, the new K) serves at its full pools while the new set (K) waits unready at
-    // owner open. A waiting Pod has opened what precedes the owner: operation pool, registry 2 and the one
-    // owner attempt (evaluator also its read pool); the pgstream/data pools open after it. Read-derived at
-    // core 1978ffd29 (evaluator-preview.js registry before writer-driven open; preview-realtime.js registry
-    // before ownership.start); the harness reads connections back against it. Budget the larger of the
-    // steady set and the overlap, never the sum of two steady sets.
-    local previous(role) = std.get(std.get(c, 'previousSlices', {}), role, pods[role]);
-    local waiting = {
-      realtime: p.operation + 2 + 1,
-      evaluator: p.operation + p.read + 2 + 1,
-    };
-    local overlapRole(r) =
-      local old = previous(r);
-      { pools: std.max(0, old * perPod[r] + pods[r] * waiting[r] - pods[r] * perPod[r]), pods: old };
-    local overlap = { [r]: overlapRole(r) for r in ['realtime', 'evaluator'] };
-    local overlapPools = std.foldl(function(s, r) s + overlap[r].pools, std.objectFields(overlap), 0);
-    local overlapPods = std.foldl(function(s, r) s + overlap[r].pods, std.objectFields(overlap), 0);
-    local transient = d.transientPerPod * (podCount + overlapPods);
-    local budget = pools + overlapPools + transient + d.superuserReserved + d.clinicalReserved;
+    local podsAt(evaluatorK, realtimeK) = { api: api + std.ceil(api / 4), realtime: realtimeK, evaluator: evaluatorK, 'tenant-admin': 1, admin: 1 } + (if vc.enabled(c) then { vcpool: vc.pods(c) } else {});
+    // Steady budget at a given K pair: pool ceilings of every Pod, transient clients, superuser and clinical slots.
+    local budgetAt(pods) =
+      local pools = std.foldl(function(s, r) s + pods[r] * perPod[r], std.objectFields(pods), 0);
+      local podCount = std.foldl(function(s, r) s + pods[r], std.objectFields(pods), 0);
+      { pools: pools, transient: d.transientPerPod * podCount, budget: pools + d.transientPerPod * podCount + d.superuserReserved + d.clinicalReserved };
+    local pods = podsAt(ke, kr);
+    local steady = budgetAt(pods);
+    // K change (K-CHANGE-A1, drill 2026-12-02): `tk apply` creates the new set beside the old, `tk prune`
+    // removes the old; both exist in between. A tier that carries `slices` (1k, 3k) sizes max_connections
+    // for kChangeCeilingFactor x its own K per role, a constant of the tier: a K change inside the ceiling
+    // leaves the PostgreSQL Pod template unchanged, so PostgreSQL does not restart. A K above the ceiling
+    // refuses (raise it with postgresMaxConnections, which restarts PostgreSQL once; so does a tier change).
+    // There is no separate overlap term. A waiting new Pod holds 3 connections (measured by the drill,
+    // n = 1: S1 3 x 3, S2 2 x 3; the old overlap term budgeted 13; pools open on demand) and the ceiling is a pool maximum per Pod, never opened at once (the same drill: client
+    // backends peak 121 against max_connections 425). Remaining corner, read-derived: old set at the
+    // ceiling and a waiting new set of 3 per Pod, up to 3 x ceiling above the ceiling steady budget.
+    local tierSlices = if std.isString(tierName) && std.objectHas(tiersAll, tierName) then std.get(tiersAll[tierName], 'slices', {}) else {};
+    local tiered = std.objectHas(tierSlices, 'evaluator') && std.objectHas(tierSlices, 'realtime');
+    local ceiling = if tiered then { evaluator: d.kChangeCeilingFactor * tierSlices.evaluator, realtime: d.kChangeCeilingFactor * tierSlices.realtime }
+                    else { evaluator: d.kChangeCeilingFactor * ke, realtime: d.kChangeCeilingFactor * kr };
+    local reference = if tiered then budgetAt(podsAt(ceiling.evaluator, ceiling.realtime)) else steady;
+    local pools = steady.pools, transient = steady.transient, budget = steady.budget;
     local explicit = std.get(c, 'postgresMaxConnections', null);
     assert explicit == null || (integer(explicit) && explicit >= 44 && explicit <= 10000) :
       'postgresMaxConnections must be null or an integer from 44 to 10000';
-    local maxConnections = if explicit == null then std.max(d.postgresDefault, budget) else explicit;
-    assert explicit == null || maxConnections >= budget :
-      'postgresMaxConnections ' + maxConnections + ' is below the connection budget ' + budget +
-      ' (pools ' + pools + ' + transient ' + transient + ' + superuser ' + d.superuserReserved + ' + clinical reserve ' + d.clinicalReserved + ')';
+    local maxConnections = if explicit == null then std.max(d.postgresDefault, reference.budget) else explicit;
+    assert maxConnections >= budget :
+      (if explicit == null then 'the ' + tierName + ' tier sizes max_connections ' + maxConnections + ' for K up to evaluator ' + ceiling.evaluator + ' and realtime ' + ceiling.realtime + ' (' + d.kChangeCeilingFactor + ' x the tier K); this render needs ' + budget + '; set postgresMaxConnections (a PostgreSQL restart) or lower K'
+       else 'postgresMaxConnections ' + maxConnections + ' is below the connection budget ' + budget +
+            ' (pools ' + pools + ' + transient ' + transient + ' + superuser ' + d.superuserReserved + ' + clinical reserve ' + d.clinicalReserved + ')');
     local z = std.get(c, 'residentHeadroomZ', d.residentHeadroomZ);
     assert std.isNumber(z) && z >= 0 && z <= 10 : 'residentHeadroomZ must be a number from 0 to 10';
     local mean = c.tenantCount / ke;
@@ -163,7 +171,9 @@
       perPod: perPod,
       pods: pods,
       poolConnections: pools,
-      kChangeOverlap: overlap,
+      // K a K change may reach without raising max_connections (tier) and the most the namespace quota allows an old set.
+      kChangeCeiling: ceiling,
+      maxConnectionsReference: reference.budget,
       transient: transient,
       superuserReserved: d.superuserReserved,
       clinicalReserved: d.clinicalReserved,

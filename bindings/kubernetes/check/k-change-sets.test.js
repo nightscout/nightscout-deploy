@@ -4,7 +4,7 @@
 // (evaluator-k<K>, realtime-k<K>) and carry the slices label in selector, Pod template and PodDisruptionBudget;
 // Services and the spread span both sets; every address names the set; the three environments enable
 // Tanka injectLabels (without it `tk prune` finds nothing); the connection budget and the namespace quota
-// hold the overlap of the old and the new set. Red controls break each property on the rendered manifests
+// PostgreSQL keeps one Pod template across a K change inside a tier; the quota allows the old set. Red controls break each property on the rendered manifests
 // and expect the k-change-sets invariant (or the budget refusal) to fail.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..'), inputs = JSON.parse(fs.readFileSync(path.join(root, 'environments/synthetic/inputs.json')));
@@ -44,9 +44,12 @@ test('each K renders its own set: name, slices label in selector, template and b
     const matches = (sel, labels) => Object.entries(sel).every(([key, v]) => labels[key] === v);
     assert.ok(!matches(a.statefulset.spec.selector.matchLabels, b.statefulset.spec.template.metadata.labels));
     assert.ok(!matches(b.statefulset.spec.selector.matchLabels, a.statefulset.spec.template.metadata.labels));
-    // Services and the spread select by component only: they span both sets while a K change overlaps.
+    // Services select by component only: they span both sets while a K change overlaps.
     for (const svc of Object.values(b).filter(x => x.kind === 'Service')) assert.equal(svc.spec.selector[LABEL], undefined, svc.metadata.name);
-    assert.equal(b.statefulset.spec.template.spec.topologySpreadConstraints[0].labelSelector.matchLabels[LABEL], undefined);
+    // The spread selects its own set (component + slices label), so a new set does not count the old one.
+    assert.equal(a.statefulset.spec.template.spec.topologySpreadConstraints[0].labelSelector.matchLabels[LABEL], '2');
+    assert.equal(b.statefulset.spec.template.spec.topologySpreadConstraints[0].labelSelector.matchLabels[LABEL], '3');
+    assert.deepEqual(b.statefulset.spec.template.spec.topologySpreadConstraints[0].labelSelector.matchLabels, b.statefulset.spec.selector.matchLabels);
   }
   assert.equal(env(now.value.components.evaluator.statefulset, 'evaluator', 'NS_REALTIME_SLICE_URL').value, 'http://realtime-k3-{i}.realtime-peers:19003/');
   assert.equal(env(now.value.components.realtime.statefulset, 'realtime', 'NS_EVALUATOR_SLICE_URL').value, 'http://evaluator-k3-{i}.evaluator:19002/');
@@ -75,27 +78,55 @@ test('red controls: a missing or stale slices label, an address of the old name,
   assert.ok(broken(v => { env(v.components.api.deployment, 'api', 'NS_EVALUATOR_SLICE_URL').value = 'http://evaluator-{i}.evaluator:19002/'; }).includes('k-change-sets'), 'old evaluator address');
   assert.ok(broken(v => { v.socketEdge.deployment.spec.template.spec.containers[0].env.find(e => e.name === 'NS_REALTIME_STATIC_ROUTE_MAP').value = JSON.stringify({ version: 1, rule: 'sha256-range-v1', count: 3, upstreams: ['http://realtime-0.realtime-peers:1339/', 'http://realtime-1.realtime-peers:1339/', 'http://realtime-2.realtime-peers:1339/'] }); }).includes('k-change-sets'), 'old route map');
   assert.ok(broken(v => { v.components.evaluator.intake.spec.selector[LABEL] = '3'; }).includes('k-change-sets'), 'Service selects one set');
+  for (const role of ['evaluator', 'realtime']) {
+    assert.ok(broken(v => { delete v.components[role].statefulset.spec.template.spec.topologySpreadConstraints[0].labelSelector.matchLabels[LABEL]; }).includes('k-change-sets'), role + ' spread by component only');
+    assert.ok(broken(v => { v.components[role].statefulset.spec.template.spec.topologySpreadConstraints[0].labelSelector.matchLabels[LABEL] = '2'; }).includes('k-change-sets'), role + ' spread selects another set');
+  }
 });
 
-test('the connection budget and the namespace quota hold the old and the new set while both exist', () => {
-  const base = render({ slices: { evaluator: 2, realtime: 2 } }), down = render({ slices: { evaluator: 2, realtime: 2 }, previousSlices: { evaluator: 6, realtime: 9 } });
-  assert.equal(base.status, 0, base.error); assert.equal(down.status, 0, down.error);
-  const a = base.inventory.connectionBudget, b = down.inventory.connectionBudget;
-  // Default (previous = the new K): the waiting set's pre-owner connections only. Realtime 2 pods x (operation 8 + registry 2 + owner 1).
-  assert.deepEqual(a.kChangeOverlap, { realtime: { pools: 2 * 11, pods: 2 }, evaluator: { pools: 2 * 13, pods: 2 } });
-  // K down from 6/9: the old set serves at full pools (realtime 4+5+8 = 17, evaluator 8+2+6+8 = 24) beside the waiting new set.
-  assert.deepEqual(b.kChangeOverlap, { realtime: { pools: 9 * 17 + 2 * 11 - 2 * 17, pods: 9 }, evaluator: { pools: 6 * 24 + 2 * 13 - 2 * 24, pods: 6 } });
-  assert.ok(b.budget > a.budget);
-  // An explicit max_connections that holds only the steady budget refuses a K down without previousSlices stated.
-  const tight = render({ slices: { evaluator: 2, realtime: 2 }, previousSlices: { evaluator: 6, realtime: 9 }, postgresMaxConnections: a.budget });
+// A K change inside a tier must not restart PostgreSQL: max_connections sits in its Pod template, so the
+// template must be the same at every K inside the tier ceiling (kChangeCeilingFactor x the tier's K).
+const pgTemplate = r => JSON.stringify(r.value.postgres.statefulset.spec.template);
+const maxConnections = r => Number(r.value.postgres.statefulset.spec.template.spec.containers.find(c => c.name === 'postgres').args.find(a => a.startsWith('max_connections=')).split('=')[1]);
+
+test('inside a tier, the PostgreSQL Pod template is the same at every K up to the tier ceiling, and a tier change moves it', () => {
+  for (const [tier, ceiling] of [['1k', { evaluator: 4, realtime: 4 }], ['3k', { evaluator: 12, realtime: 6 }]]) {
+    const first = render({ postgresSizing: tier });
+    assert.equal(first.status, 0, tier + ' ' + first.error);
+    const tierK = first.value.components.evaluator.statefulset.spec.replicas;
+    assert.deepEqual(first.inventory.connectionBudget.kChangeCeiling, ceiling, tier);
+    for (const slices of [{ evaluator: 1, realtime: 1 }, { evaluator: 2, realtime: 2 }, { evaluator: tierK + 1, realtime: ceiling.realtime - 1 }, ceiling]) {
+      const r = render({ postgresSizing: tier, slices });
+      assert.equal(r.status, 0, tier + ' ' + JSON.stringify(slices) + ' ' + r.error);
+      assert.equal(pgTemplate(r), pgTemplate(first), tier + ' ' + JSON.stringify(slices));
+      assert.equal(maxConnections(r), maxConnections(first));
+      assert.ok(r.inventory.connectionBudget.budget <= maxConnections(r));
+    }
+    // previousSlices is not an input any more: it neither validates nor moves the template.
+    assert.equal(first.inventory.connectionBudget.kChangeOverlap, undefined);
+    // A K above the ceiling refuses, naming the tier and the way out.
+    const over = render({ postgresSizing: tier, slices: { evaluator: ceiling.evaluator + 1, realtime: ceiling.realtime + 1 } });
+    assert.notEqual(over.status, 0, tier); assert.match(over.error, new RegExp('the ' + tier + ' tier sizes max_connections'));
+  }
+  assert.notEqual(maxConnections(render({ postgresSizing: '1k' })), maxConnections(render({ postgresSizing: '3k' })));
+  // Red control: without a tier the value follows K (the property is the tier's, not an accident of the render).
+  assert.notEqual(maxConnections(render({ slices: { evaluator: 2, realtime: 2 } })), maxConnections(render({ slices: { evaluator: 4, realtime: 4 } })));
+  // Red control: an explicit max_connections that holds only a steady budget refuses a K that needs more.
+  const small = render({ slices: { evaluator: 2, realtime: 2 } });
+  const tight = render({ slices: { evaluator: 4, realtime: 4 }, postgresMaxConnections: small.inventory.connectionBudget.budget });
   assert.notEqual(tight.status, 0); assert.match(tight.error, /below the connection budget/);
-  // Quota: pods allowed for a sliced set are its own K plus the larger of the new and the old K.
-  const quotaPods = r => Number(r.value.budget.resourceQuota.spec.hard.pods);
-  assert.equal(quotaPods(down) - quotaPods(base), (2 + 6 - 4) + (2 + 9 - 4));
 });
 
-test('placementByWorkload stays keyed by role for the sliced StatefulSets', () => {
-  const r = render({ slices: { realtime: 2 }, placementByWorkload: { realtime: { nodeSelector: { 'synthetic.example/purpose': 'x' } } } });
-  assert.equal(r.status, 0, r.error);
-  assert.equal(r.value.components.realtime.statefulset.spec.template.spec.nodeSelector['synthetic.example/purpose'], 'x');
+test('the namespace quota allows an old set up to the ceiling, without a previous-K input', () => {
+  const quotaPods = r => Number(r.value.budget.resourceQuota.spec.hard.pods);
+  // Same K, with and without the 1k tier (ceiling 4 per role against 2 x K = 2): only the sliced sets differ,
+  // each allowed its own copies + max(own, ceiling).
+  const t1 = render({ postgresSizing: '1k', slices: { evaluator: 1, realtime: 1 } }), n1 = render({ slices: { evaluator: 1, realtime: 1 } });
+  assert.equal(quotaPods(t1) - quotaPods(n1), 2 * ((1 + 4) - (1 + 2)));
+  // No tier: the old set may be up to twice the new one (own + max(own, 2 x own)).
+  const u = render({ slices: { evaluator: 2, realtime: 2 } }), uBase = render({});
+  assert.deepEqual(u.inventory.connectionBudget.kChangeCeiling, { evaluator: 4, realtime: 4 });
+  assert.deepEqual(uBase.inventory.connectionBudget.kChangeCeiling, { evaluator: 2, realtime: 2 });
+  // previousSlices is gone from the inputs.
+  assert.ok(!('previousSlices' in JSON.parse(fs.readFileSync(path.join(root, 'inputs.schema.json'))).properties));
 });

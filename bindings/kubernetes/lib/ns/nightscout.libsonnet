@@ -49,10 +49,6 @@
     // Writer-driven is the only input transport; the field is kept for existing binding inputs.
     inputTransport: 'writer-driven',
     slices: { realtime: 1, evaluator: 1 },
-    // K of the sets a K change replaces ({evaluator, realtime}, either optional). Needed only to apply a K
-    // that is lower than the running one (K down); it sizes the connection budget and the namespace
-    // quota for the overlap between `tk apply` and `tk prune`, and is removed after the prune (README).
-    previousSlices: {},
     // Above the serve.internal drain deadline (NS_SERVE_INTERNAL_SHUTDOWN_TIMEOUT_MS, default
     // 5000 ms, at most 8000 ms since core round-5 RS; decision internal-listener-graceful-shutdown).
     // For api it must also hold the preStop sleep plus core's 10 s shutdown bound
@@ -1007,7 +1003,7 @@
     // The budget counts a CronJob as the Job it creates (the Forbid policy keeps one Pod at a time).
     local jobShaped(w) = if w.kind == 'CronJob' then w + { kind: 'Job', spec: w.spec.jobTemplate.spec } else w;
     local workloads = [jobShaped(w) for w in collect(resources) if std.member(['Deployment','StatefulSet','Job','CronJob'], w.kind)];
-    local rendered = resources + { budget: (import 'namespace-budget.libsonnet')(workloads, c.namespace, c.runId, c.previousSlices) };
+    local rendered = resources + { budget: (import 'namespace-budget.libsonnet')(workloads, c.namespace, c.runId, (import 'connection-budget.libsonnet').plan(c).kChangeCeiling) };
     rendered + {
       inventory:: original.inventory + {
         schemaVersion: 1,
