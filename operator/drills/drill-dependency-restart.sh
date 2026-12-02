@@ -31,10 +31,23 @@ api-death)
 vault-restart)
   "$stack" compose restart vault >/dev/null 2>&1
   step vault-sealed-after-restart "$("$stack" compose exec -T vault vault status -address=https://vault:8200 -ca-cert=/run/ns-ca/ca.crt -format=json 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(String(JSON.parse(s).sealed)))')" true
-  step a-refused-while-sealed "$(driver dp-p1 probe $name --tenant a | field admitted)" false
+  # Data plane: a tenant already admitted keeps serving. Credentials and tokens verify in process and
+  # no data read calls Vault (decision deployment-signing-secret); Vault holds only the per-tenant `data`
+  # Transit key. This replaces `a-refused-while-sealed`, whose expectation predates that decision.
+  step a-keeps-serving-while-sealed "$(driver dp-p1 probe $name --tenant a | field admitted)" true
+  # Control plane: provisioning needs the tenant's Transit key, so it is refused with the retryable code
+  # (the primer retries it, then reports it), never a non-retryable refusal, and creates nothing.
+  p=d$(openssl rand -hex 4 | cut -c1-7)
+  node -e 'const p=process.argv[1];process.stdout.write(JSON.stringify({version:1,tenants:[{id:p+"-0000-4000-8000-000000000000",hosts:["drill-"+p+".example.test"],issueRootSecret:true}]})+"\n")' "$p" > "$state/primer/add.json"
+  chmod 0600 "$state/primer/add.json"
+  refused=$(client dp-pv deploy/multitenant/prime.js add 2>&1 | field codes || true)
+  step provision-refused-retryable-while-sealed "$refused" '{"TENANT_PROVISION_VAULT_UNAVAILABLE":1}'
+  step provision-created-nothing-while-sealed "$(registry_count "$p")" 0
   observe api-container-health-while-sealed "$(health api)"
   # Recovery: the unseal step only. No role is restarted.
   [ "${NS_DRILL_SKIP_RECOVERY:-}" = 1 ] || step unseal "\"$("$stack" bootstrap 2>/dev/null | field state)\"" '"existing-demo-unsealed"'
+  # The same request, retried after the unseal, completes: the tenant id is the idempotency key.
+  [ "${NS_DRILL_SKIP_RECOVERY:-}" = 1 ] || { client dp-pv2 deploy/multitenant/prime.js add >/dev/null 2>&1 || true; step provision-completes-after-unseal "$(registry_count "$p")" 1; rm -f "$state/primer/add.json"; }
   ;;
 postgres-restart|postgres-outage)
   # Core decision datastore-loss-recover-in-place: every role reports itself unhealthy while it
@@ -71,6 +84,8 @@ postgres-restart|postgres-outage)
   ;;
 *) echo 'DRILL_USAGE' >&2; exit 64 ;;
 esac
+# A role's health check settles within its interval after the recovery step: bounded wait, not a pass/fail on timing.
+for _ in $(seq 1 60); do [ "$("$stack" ps | grep -c 'running.healthy' || true)" = 8 ] && break; sleep 1; done
 step roles-healthy "$("$stack" ps | grep -c 'running.healthy' || true)" 8
 step a-admitted "$(driver dp-p3 probe $name --tenant a | field admitted)" true
 step b-writes "$(driver dp-p4 progress $name | field pass)" true
