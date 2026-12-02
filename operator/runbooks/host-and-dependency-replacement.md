@@ -27,12 +27,21 @@ recorded core commit is in `bindings/compose/SOURCE.md`.
   health command, and tenants are refused (503).
 - When PostgreSQL is back the roles reconnect by themselves, check that it is the same database
   cluster, and serve again in the same processes. In the rehearsals the edge answered again 1 to 5
-  seconds after PostgreSQL accepted connections. No role is restarted.
+  seconds after PostgreSQL accepted connections. The api, realtime, tenant-admin, admin and ui
+  processes are not restarted. The evaluator is the exception today (measured 2026-12-02 on round-6
+  integration core `c35f57d60`): it holds a session lock that makes it the one writer of its
+  tenants' evaluator output, and when PostgreSQL restarts that lock is lost, so the evaluator exits
+  and the restart policy starts it again, about one second later in this binding. While PostgreSQL
+  stays away the new evaluator cannot start and is restarted repeatedly until PostgreSQL is back.
+  Whether the evaluator should instead re-take its lock in the same process is an open question for
+  the maintainer.
 - Tenants are warmed again in the background. For a short time a request can answer 503 with
   `Retry-After`; clients retry.
 - A role that has not recovered after 120 s (`NS_DATASTORE_RECOVERY_BOUND_MS`) exits with status 1.
-  **This binding sets `restart: "no"`, so an exited role stays down until you start it**
-  (`stack.sh roles-up`). After any outage longer than the bound, check `stack.sh ps`.
+  This binding sets `restart: on-failure` for every serving role (`NS_COMPOSE_RESTART`, decision
+  `compose-restart-on-failure`), so an exited role is started again; a lab that sets
+  `NS_COMPOSE_RESTART=no` leaves it down until you start it (`stack.sh roles-up`). After any outage
+  longer than the bound, check `stack.sh ps` and the restart counts.
 - A role does not adopt a different database cluster (for example one initialized again, or restored
   from a logical dump into a new cluster). It stays unhealthy and exits at the bound; starting the
   roles again is then your decision, after you know why the cluster changed.
