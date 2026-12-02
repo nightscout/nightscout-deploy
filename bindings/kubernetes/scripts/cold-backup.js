@@ -150,8 +150,8 @@ function backup ([inputsFile, target, snapshotClass]) {
   owned(k, inputs);
   const running = stopped(k, ns);
   if (running.length) refuse('BACKUP_REQUIRES_STOPPED_DEPLOYMENT', running.join(', '));
-  // The deployment's own identity labels (nightscout.libsonnet decorate): a backup of another revision than the inputs refuses.
-  const sts = k.json(['get', 'statefulset', 'postgres', '-n', ns]), labels = sts.metadata.labels || {};
+  // The deployment's own identity annotations (nightscout.libsonnet decorate): a backup of another revision than the inputs refuses.
+  const sts = k.json(['get', 'statefulset', 'postgres', '-n', ns]), labels = sts.metadata.annotations || {};
   if (labels['nightscout.org/source-commit'] !== inputs.sourceCommit || labels['nightscout.org/image-deploy-commit'] !== inputs.deployCommit)
     refuse('BACKUP_SOURCE_MISMATCH', 'the namespace was rendered from other commits than the inputs');
   const workloads = {};
