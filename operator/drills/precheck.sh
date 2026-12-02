@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Read-only check before a tenant-local restore is started. It lets an operator see the blocking
 # conditions without starting anything. Unfinished operation records are reported only: the
-# restore drains in-flight transactions itself (decision restore-suspend-drain-replace).
+# restore drains in-flight transactions itself (decision restore-suspend-drain-replace). Role health is
+# not checked: a restore waits on no serving role (core C6(5)).
 #   precheck.sh <tenant-uuid>
 # Exit 0: no blocking condition was read. Exit 1: do not start the restore; see the reasons.
 set -euo pipefail
@@ -20,15 +21,11 @@ unfinished=$(count_unfinished); tries=0
 while [ "$unfinished" != 0 ] && [ $tries -lt 3 ]; do sleep 2; unfinished=$(count_unfinished); tries=$((tries + 1)); done
 # Restore authority is per deployment and operator role (core C6(5)): only an inactive row, a revocation, blocks.
 revoked=$(sql "SELECT count(*) FROM ${prefix}_control.tenant_lifecycle_restore_authority WHERE tenant_id='$tenant' AND NOT active")
-healthy=0; for role in api realtime evaluator tenant-admin; do
-  id=$("$here/stack.sh" compose ps -q "$role"); [ -n "$id" ] && [ "$(docker inspect --format '{{.State.Health.Status}}' "$id")" = healthy ] && healthy=$((healthy + 1))
-done
 reasons=()
 [ "$registry" = active ] || reasons+=("TENANT_NOT_ACTIVE_IN_REGISTRY")
 [ "$phase" = active ] || reasons+=("TENANT_WINDOW_NOT_ACTIVE")
 [ "$revoked" = 0 ] || reasons+=("RESTORE_AUTHORITY_REVOKED")
-[ "$healthy" = 4 ] || reasons+=("PARTICIPANT_NOT_HEALTHY")
-printf '{"step":"precheck","phase":"%s","unfinishedOperations":%s,"restoreAuthorityRevoked":%s,"healthyParticipants":%s,"start":%s,"reasons":[%s]}\n' \
-  "$phase" "${unfinished:-null}" "${revoked:-null}" "$healthy" "$([ ${#reasons[@]} -eq 0 ] && echo true || echo false)" \
+printf '{"step":"precheck","phase":"%s","unfinishedOperations":%s,"restoreAuthorityRevoked":%s,"start":%s,"reasons":[%s]}\n' \
+  "$phase" "${unfinished:-null}" "${revoked:-null}" "$([ ${#reasons[@]} -eq 0 ] && echo true || echo false)" \
   "$(printf '"%s",' "${reasons[@]}" | sed 's/,$//; s/^""$//')"
 [ ${#reasons[@]} -eq 0 ]

@@ -33,7 +33,7 @@ Tell the tenant's users first: the site is closed for the length of the restore.
 
 1. **Pre-check.** `drills/precheck.sh <tenant>` must print `"start":true`. It reports the
    unfinished-operation count for information only; the restore drains in-flight transactions
-   itself. If it reports `TENANT_WINDOW_NOT_ACTIVE` or `PARTICIPANT_NOT_HEALTHY`, stop and
+   itself. If it reports `TENANT_WINDOW_NOT_ACTIVE`, stop and
    follow [README.md](README.md#a-tenant-held-closed-by-an-interrupted-restore). A restore that is
    interrupted after it closed the tenant leaves it closed until an operator resumes it.
 2. **Restore.** `... restore.js restore --tenant <tenant> --directory /run/ns-artifacts --digest <digest>`.
