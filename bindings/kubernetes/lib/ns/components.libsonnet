@@ -1,6 +1,8 @@
 // Per-role placement of the role processes (decisions k1-per-role-deployments and
 // statefulset-ordinal-scaling). api is a Deployment with the default RollingUpdate strategy,
 // apiReplicas (two or more) replicas and a PodDisruptionBudget (decision api-rolling-update);
+// evaluator and realtime also carry a PodDisruptionBudget (maxUnavailable 1) and a default
+// hostname topology spread (maxSkew 1, ScheduleAnyway) (C5(6), maintainer 2026-12-02);
 // tenant-admin is a one-replica Recreate Deployment.
 // evaluator and realtime are StatefulSets: a Pod's slice is its ordinal (the pod-index label,
 // through the downward API) and K is NS_SLICE_COUNT, rendered from the same value that sets the
@@ -129,7 +131,14 @@
           // restarted slices' first loads do not overlap (D6 H12b, maintainer 2026-11-30).
           minReadySeconds: $.sliceMinReadySeconds,
           selector: { matchLabels: label(role) },
-          template: { metadata: { labels: label(role) }, spec: spec(role) },
+          // Default spread of the slices across nodes (C5(6), maintainer 2026-12-02): losing one node
+          // takes only that node's share. ScheduleAnyway evens counts but still lets several slices
+          // share a node (density stays C5(3)'s). An authored placement's topologySpreadConstraints
+          // (placement / placementByWorkload) replaces it.
+          template: { metadata: { labels: label(role) }, spec: spec(role) + {
+            topologySpreadConstraints: [{ maxSkew: 1, topologyKey: 'kubernetes.io/hostname', whenUnsatisfiable: 'ScheduleAnyway',
+              labelSelector: { matchLabels: label(role) } }],
+          } },
         },
       } else {
         apiVersion: 'apps/v1', kind: 'Deployment', metadata: meta(role, role),
@@ -157,9 +166,11 @@
         [role]: {
           [if std.member($.ordinal, role) then 'statefulset' else 'deployment']: workload(role),
           // api-rolling-update: at most one api Pod down for a voluntary disruption (a node drain).
-          [if role == 'api' then 'disruptionBudget']: {
-            apiVersion: 'policy/v1', kind: 'PodDisruptionBudget', metadata: meta('api', 'api'),
-            spec: { maxUnavailable: 1, selector: { matchLabels: label('api') } },
+          // The evaluator and realtime slices likewise (C5(6), maintainer 2026-12-02): a drain takes
+          // their slices down one at a time.
+          [if role == 'api' || std.member($.ordinal, role) then 'disruptionBudget']: {
+            apiVersion: 'policy/v1', kind: 'PodDisruptionBudget', metadata: meta(role, role),
+            spec: { maxUnavailable: 1, selector: { matchLabels: label(role) } },
           },
           internal: service(role + '-internal', role, [{ name: 'internal', port: $.ports[role], targetPort: 'int-role' }], true),
         } + (if role == 'realtime' then {

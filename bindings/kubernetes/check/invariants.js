@@ -249,6 +249,11 @@ function checks (all, inventory, composeDir, envMain) {
     // D6 H12b: evaluator and realtime StatefulSets pace a rolling update by minReadySeconds.
     for (const w of workloads) if (w.kind === 'StatefulSet' && ['evaluator', 'realtime'].includes(w.metadata.name) &&
       !(Number.isSafeInteger(w.spec.minReadySeconds) && w.spec.minReadySeconds > 0)) fail(id(w) + ' must set minReadySeconds');
+    // C5(6) (maintainer, 2026-12-02): a node drain takes their slices down one at a time.
+    for (const w of workloads) if (w.kind === 'StatefulSet' && ['evaluator', 'realtime'].includes(w.metadata.name)) {
+      const pdbs = all.filter(m => m.kind === 'PodDisruptionBudget' && selects(m.spec.selector?.matchLabels, podLabels(w)));
+      if (pdbs.length !== 1 || pdbs[0].spec.maxUnavailable !== 1) fail('exactly one PodDisruptionBudget with maxUnavailable 1 must select ' + id(w) + ' Pods (found ' + pdbs.length + ')');
+    }
   });
 
   run('api-rolling-update', fail => {

@@ -24,7 +24,7 @@ operator-supplied, verified registry references or another explicitly qualified 
 
 | Source capability | Kubernetes binding |
 |---|---|
-| API, realtime, evaluator, tenant-admin | api: a Deployment, RollingUpdate (Kubernetes defaults), `apiReplicas` (2–16) replicas, a PodDisruptionBudget. tenant-admin: one Deployment, Recreate, one replica. evaluator, realtime: StatefulSets (slice = pod index). Private HTTP between roles |
+| API, realtime, evaluator, tenant-admin | api: a Deployment, RollingUpdate (Kubernetes defaults), `apiReplicas` (2–16) replicas, a PodDisruptionBudget. tenant-admin: one Deployment, Recreate, one replica. evaluator, realtime: StatefulSets (slice = pod index), each with a PodDisruptionBudget (maxUnavailable 1) and a default hostname topology spread (maxSkew 1, ScheduleAnyway; an authored placement `topologySpreadConstraints` replaces it). Private HTTP between roles |
 | PostgreSQL | Explicit supplied image digest and the source connection settings; image entrypoint retained for initdb |
 | Source bootstrap | Explicit no-retry Job with a finite deadline; consumes seeded credentials and creates roles, schemas and Vault tokens; each role mounts its scoped credential Secret |
 | API Vault policy | Kubernetes-auth helper imports the source-created policy and adapts the supported tokenFile; projected audience-bound token feeds the native Vault Agent sidecar |
