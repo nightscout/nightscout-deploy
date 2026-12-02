@@ -1,13 +1,14 @@
 // Bound one namespace while allowing every controller to overlap a replacement.
 // This is a ceiling on declared requests, not a placement plan or a limit on usage.
-// previous: role -> K of the set a K change replaces (inputs previousSlices). A sliced StatefulSet is
-// allowed its own copies plus the larger of its replacement's and the old set's (K-CHANGE-A1: both
-// sets exist between `tk apply` and `tk prune`); every other workload keeps twice its copies.
-function(workloads, namespace, runId, previous={})
+// ceiling: role -> the K an old set may have during a K change (connection-budget kChangeCeiling: a tier's
+// own K x kChangeCeilingFactor, else that factor x the rendered K). A sliced StatefulSet is allowed its own
+// copies plus the larger of its own and the ceiling (K-CHANGE-A1: both sets exist between `tk apply` and
+// `tk prune`); every other workload keeps twice its copies.
+function(workloads, namespace, runId, ceiling={})
 local copies(w) = std.get(w.spec, if w.kind == 'Job' then 'parallelism' else 'replicas', 1);
 local allowed(w) =
   local role = std.get(std.get(w.metadata, 'labels', {}), 'app.kubernetes.io/component', '');
-  if w.kind == 'StatefulSet' && std.objectHas(previous, role) then copies(w) + std.max(copies(w), previous[role]) else 2 * copies(w);
+  if w.kind == 'StatefulSet' && std.objectHas(ceiling, role) then copies(w) + std.max(copies(w), ceiling[role]) else 2 * copies(w);
 local actors(w) = w.spec.template.spec.containers + std.get(w.spec.template.spec, 'initContainers', []);
 // Workload overrides accept ordinary Kubernetes CPU and memory/storage quantities.
 // Numeric output is in millicores for CPU and bytes for memory/storage.

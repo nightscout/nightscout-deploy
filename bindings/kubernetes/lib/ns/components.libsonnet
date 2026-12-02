@@ -143,11 +143,13 @@
           selector: { matchLabels: sliceLabel(role) },
           // Default spread of the slices across nodes (C5(6), maintainer 2026-12-02): losing one node
           // takes only that node's share. ScheduleAnyway evens counts but still lets several slices
-          // share a node (density stays C5(3)'s). An authored placement's topologySpreadConstraints
+          // share a node (density stays C5(3)'s). The spread selects its own set (component + slices label), so
+          // the set a K change creates spreads on its own and does not count the old set (K-CHANGE-A1 drill:
+          // selecting by component put both new Pods on one node). An authored placement's topologySpreadConstraints
           // (placement / placementByWorkload) replaces it.
           template: { metadata: { labels: sliceLabel(role) }, spec: spec(role) + {
             topologySpreadConstraints: [{ maxSkew: 1, topologyKey: 'kubernetes.io/hostname', whenUnsatisfiable: 'ScheduleAnyway',
-              labelSelector: { matchLabels: label(role) } }],
+              labelSelector: { matchLabels: sliceLabel(role) } }],
           } },
         },
       } else {
