@@ -19,10 +19,13 @@
 //                                        admitted on the native catalogue; a core without them is refused here.
 //   loadGrants (below)                   the cohort history load (`nightscout load`, core lib/tenant-archive/import.js)
 //                                        writes as this login (core C6(3), ruled 2026-12-01, M1 option (a)): core's
-//                                        restore-mode insertion grants on the archive's six domains, as core gives the
-//                                        operator login (ordinary-deployment-grants insertionGrants mode 'restore'), and
-//                                        the tenant write clock's floor (SELECT(tenant_id,last_stamp), UPDATE(last_stamp)).
-//                                        The evaluator pending mark is writer-driven.grants above. Nothing else.
+//                                        load-mode insertion grants on the archive's six domains (ordinary-deployment-
+//                                        grants insertionGrants mode 'load': the reads and inserts an initial import
+//                                        makes; no UPDATE, DELETE or view), and the tenant write clock's floor
+//                                        (SELECT(tenant_id,last_stamp), UPDATE(last_stamp)). The evaluator pending mark is
+//                                        writer-driven.grants above. Nothing else. A window repair (load with --window)
+//                                        deletes the window and is outside this set (refused 42501). A core without the
+//                                        'load' mode is refused here (MIGRATION_GRANTS_LOAD_UNSUPPORTED).
 // Restore authority is per deployment and operator role (core C6(5)): core admits this role's restore
 // window for every tenant without an inactive tenant_lifecycle_restore_authority row (a revocation).
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
@@ -47,28 +50,41 @@ const role = l => l.prefix + '_migration', schema = l => l.prefix + '_migration'
 
 function grants (l) {
   const ns = l.namespaces, who = role(l);
+  // The load's revocations come first (they clear the archive and storage-keys schemas for this login), then the rest.
   return [
+    ...loadGrants(l),
     ...require('../../lib/legacy-move/record-postgres').grants({ namespace: schema(l), writer: who }),
     ...require('../../lib/tenant-activity/postgres').grants({ namespace: ns.control, operator: who }),
     ...require('../../lib/writer-driven').grants({ namespace: ns.eval_checkpoint, roles: [who] }),
     ...windowGrants(ns.control, who),
-    ...loadGrants(l)
   ];
 }
 
-// The cohort load's target grants (core lib/tenant-archive/import.js: COPY into session staging, insert under the
-// tenant binding, the seal lock and sealed days for device status, the clock floor). Same layout rule as core's
-// ordinary-deployment-grants: lean entries and treatments name the storage-keys catalogue, device status its namespace.
+// The cohort load's target grants (core lib/tenant-archive/import.js, initial mode: COPY into session staging, insert
+// under the tenant binding, the seal lock and sealed days for device status, the clock floor). Same layout rule as
+// core's ordinary-deployment-grants: lean entries and treatments name the storage-keys catalogue, device status its
+// namespace. A deployment provisioned with the earlier restore-mode set loses it here: every privilege this login holds
+// in the archive and storage-keys schemas is revoked before the load set is granted (this login holds nothing else
+// there).
 function loadGrants (l) {
   const ns = l.namespaces, who = role(l), keys = ns.storageKeys, q = require('./config').quote;
   const { insertionGrants } = require('../../lib/server/ordinary-deployment-grants');
   const layout = domain => keys && ['entries', 'treatments'].includes(domain)
     ? { storageKeysNamespace: keys, catalogue: require('../../lib/storage/lean-storage-keys').domainCatalogue(domain) }
     : keys && domain === 'devicestatus' ? { storageKeysNamespace: keys } : {};
+  const domains = require('../../lib/tenant-archive/format').DOMAINS;
   const sql = [];
-  for (const domain of require('../../lib/tenant-archive/format').DOMAINS) {
+  for (const name of [...new Set([...domains.map(domain => ns[domain]), ...(keys ? [keys] : [])])]) {
+    for (const kind of ['TABLES', 'SEQUENCES', 'FUNCTIONS']) sql.push('REVOKE ALL ON ALL ' + kind + ' IN SCHEMA ' + q(name) + ' FROM ' + q(who));
+  }
+  for (const domain of domains) {
     sql.push('GRANT USAGE ON SCHEMA ' + q(ns[domain]) + ' TO ' + q(who));
-    sql.push(...insertionGrants({ namespace: ns[domain], domain, role: who, mode: 'restore', ...layout(domain) }));
+    let granted;
+    try { granted = insertionGrants({ namespace: ns[domain], domain, role: who, mode: 'load', ...layout(domain) }); } catch (error) {
+      if (error instanceof TypeError && /mode/.test(error.message)) throw fail('MIGRATION_GRANTS_LOAD_UNSUPPORTED');
+      throw error;
+    }
+    sql.push(...granted);
   }
   sql.push('GRANT USAGE ON SCHEMA ' + q(ns.clock) + ' TO ' + q(who));
   sql.push('GRANT SELECT (tenant_id,last_stamp), UPDATE (last_stamp) ON ' + q(ns.clock) + '.' + q('tenant_write_clock') + ' TO ' + q(who));

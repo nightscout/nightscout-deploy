@@ -45,22 +45,38 @@ test('with a seed: the admin document carries the migration login, and the grant
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the cohort history load writes as the migration login: restore-mode inserts and the clock floor, nothing wider (C6(3), M1)', () => {
+test('the cohort history load writes as the migration login: load-mode reads and inserts and the clock floor, nothing wider (C6(3), M1)', () => {
   const l = plan.layout(), sql = migration.grants(l), load = migration.loadGrants(l), who = '"nsdemo_migration"';
-  for (const line of load) assert.ok(sql.includes(line), line);
+  // The load set comes first in the login's grants: its revocations clear the archive schemas before anything is granted.
+  assert.deepEqual(sql.slice(0, load.length), load);
   assert.equal(new Set(load).size, load.length);
-  // Core's restore-mode insertion grants, as the operator login holds them, for each archive domain.
+  const domains = require('../../lib/tenant-archive/format').DOMAINS;
+  for (const name of [...domains.map(domain => 'nsdemo_' + domain), 'nsdemo_storage_keys']) {
+    for (const kind of ['TABLES', 'SEQUENCES', 'FUNCTIONS']) assert.ok(load.includes('REVOKE ALL ON ALL ' + kind + ' IN SCHEMA "' + name + '" FROM ' + who), name + ' ' + kind);
+  }
+  const revokes = load.filter(line => /^REVOKE/.test(line)).length;
+  assert.ok(load.slice(0, revokes).every(line => /^REVOKE/.test(line)), 'revocations precede every grant');
+  // Core's load-mode insertion grants for each archive domain.
   const { insertionGrants } = require('../../lib/server/ordinary-deployment-grants');
-  for (const domain of require('../../lib/tenant-archive/format').DOMAINS) {
+  for (const domain of domains) {
     assert.ok(load.includes('GRANT USAGE ON SCHEMA "nsdemo_' + domain + '" TO ' + who), domain);
-    const restore = insertionGrants({ namespace: l.namespaces[domain], domain, role: 'nsdemo_migration', mode: 'restore',
+    const granted = insertionGrants({ namespace: l.namespaces[domain], domain, role: 'nsdemo_migration', mode: 'load',
       ...(['entries', 'treatments'].includes(domain) ? { storageKeysNamespace: l.namespaces.storageKeys,
         catalogue: require('../../lib/storage/lean-storage-keys').domainCatalogue(domain) }
         : domain === 'devicestatus' ? { storageKeysNamespace: l.namespaces.storageKeys } : {}) });
-    for (const line of restore) assert.ok(load.includes(line), domain + ': ' + line);
+    for (const line of granted) assert.ok(load.includes(line), domain + ': ' + line);
   }
   assert.ok(load.includes('GRANT USAGE ON SEQUENCE "nsdemo_devicestatus".devicestatus_rows_resend_order_seq TO ' + who));
   assert.ok(load.includes('GRANT SELECT (tenant_id,last_stamp), UPDATE (last_stamp) ON "nsdemo_clock"."tenant_write_clock" TO ' + who));
+  // Inserts only: no UPDATE or DELETE on a clinical table (the seal lock's UPDATE(tenant_id) serves its FOR UPDATE row
+  // lock; the clock's UPDATE(last_stamp) is the floor), no logical view, no device-status write trigger.
+  const grants = load.filter(line => /^GRANT/.test(line));
+  assert.deepEqual(grants.filter(line => /UPDATE/.test(line)).map(line => line.replace(/ TO .*$/, '')).sort(), [
+    'GRANT SELECT (tenant_id,last_stamp), UPDATE (last_stamp) ON "nsdemo_clock"."tenant_write_clock"',
+    'GRANT SELECT, INSERT(tenant_id), UPDATE(tenant_id) ON "nsdemo_devicestatus".tenant_seal_lock']);
+  assert.ok(!grants.some(line => /DELETE|TRUNCATE|devicestatus_write|window_time_text/.test(line)), 'no delete, truncate or view write');
+  // The logical views of the lean and sealed domains (profile, food and activity are tables of their own names).
+  for (const domain of ['entries', 'treatments', 'devicestatus']) assert.ok(!grants.some(line => line.includes('"nsdemo_' + domain + '"."' + domain + '"') || line.includes('"nsdemo_' + domain + '".' + domain + ' ')), domain + ' view');
   // Nothing on settings, authorization, secrets or the registry; no role membership; no clock insert or delete.
   for (const name of ['settings', 'display_settings', 'authorization', 'secrets', 'legacy', 'registry']) {
     assert.ok(!load.some(line => line.includes('"nsdemo_' + name + '"')), name);

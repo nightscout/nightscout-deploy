@@ -181,9 +181,15 @@ async function bootstrap(options) {
   }finally{await admin.end();}
 }
 // Creates (fresh) or brings forward (existing) every catalogue schema, then applies the grants.
-// Objects a migration adds are handed to the catalogue owner; existing owners are left alone.
+// Objects a migration adds are handed to the catalogue owner; existing owners are left alone, except in the
+// device-status schema (below).
 async function migrate(admin,pg,l,catalogues,fresh,{migrationStatementTimeoutMs:statementTimeoutMs,indexBuildTimeoutMs}){
   const q=plan.quote,{run}=require('../../lib/migrations/postgres');
+  // Core C6(3), device-status seal job (amended 2026-12-01): the device-status tables have their own NOLOGIN owner role,
+  // so the seal owner login is a member of that role only. Created here on the fresh and the existing path alike.
+  const dsOwner=l.devicestatusOwner;
+  if(!(await admin.query('SELECT 1 FROM pg_roles WHERE rolname=$1',[dsOwner])).rowCount)await admin.query(nologinSQL(dsOwner));
+  const ownerOf=kind=>kind==='devicestatus'?dsOwner:l.owner;
   // Lean clinical storage: the shared installation key catalogue goes in first, in its own schema,
   // and every lean domain install names it (core lib/migrations/catalogue.js checkStorageBinding).
   const storageKeys=l.namespaces.storageKeys;
@@ -197,15 +203,28 @@ async function migrate(admin,pg,l,catalogues,fresh,{migrationStatementTimeoutMs:
       ...(kind!=='storageKeys'?{storageKeysNamespace:storageKeys}:{})});
     // Readiness requires immutable catalogue owners without LOGIN/bypass.
     const tables=await admin.query('SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname=$1 AND tableowner=current_user',[namespace]);
-    for(const row of tables.rows)await admin.query('ALTER TABLE '+q(namespace)+'.'+q(row.tablename)+' OWNER TO '+q(l.owner));
+    for(const row of tables.rows)await admin.query('ALTER TABLE '+q(namespace)+'.'+q(row.tablename)+' OWNER TO '+q(ownerOf(kind)));
     // The schema contains only functions from the admitted source catalogue. regprocedure
     // preserves exact argument signatures.
     const functions=await admin.query('SELECT p.oid::regprocedure::text AS signature FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=$1 AND pg_get_userbyid(p.proowner)=current_user',[namespace]);
-    for(const row of functions.rows)await admin.query('ALTER FUNCTION '+row.signature+' OWNER TO '+q(l.owner));
+    for(const row of functions.rows)await admin.query('ALTER FUNCTION '+row.signature+' OWNER TO '+q(ownerOf(kind)));
     // Security-invoker views (the lean entries/treatments views and the sealed device-status view)
     // and their backing heaps use the same catalogue owner; core's restore readiness checks it.
     const views=await admin.query('SELECT viewname FROM pg_catalog.pg_views WHERE schemaname=$1 AND viewowner=current_user',[namespace]);
-    for(const row of views.rows)await admin.query('ALTER VIEW '+q(namespace)+'.'+q(row.viewname)+' OWNER TO '+q(l.owner));
+    for(const row of views.rows)await admin.query('ALTER VIEW '+q(namespace)+'.'+q(row.viewname)+' OWNER TO '+q(ownerOf(kind)));
+    if(kind==='devicestatus'){
+      // Every device-status table, view, day partition and function belongs to the device-status owner: those made by
+      // an earlier provisioning (the catalogue owner), by an earlier seal job (its own login) or by a restore (the
+      // restoring superuser) are handed over here; core readiness compares owners within this schema only. Identity
+      // sequences and indexes follow their tables. The schema stays the catalogue owner's; the device-status owner may
+      // create in it, which its day partitions and ALTER ... OWNER TO it need.
+      const owned=await admin.query(`SELECT c.oid::regclass::text AS name, c.relkind='v' AS view FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname=$1 AND c.relkind IN ('r','p','v') AND c.relowner<>$2::regrole::oid`,[namespace,dsOwner]);
+      for(const row of owned.rows)await admin.query('ALTER '+(row.view?'VIEW ':'TABLE ')+row.name+' OWNER TO '+q(dsOwner));
+      const procs=await admin.query('SELECT p.oid::regprocedure::text AS signature FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=$1 AND p.proowner<>$2::regrole::oid',[namespace,dsOwner]);
+      for(const row of procs.rows)await admin.query('ALTER FUNCTION '+row.signature+' OWNER TO '+q(dsOwner));
+      await admin.query('GRANT USAGE, CREATE ON SCHEMA '+q(namespace)+' TO '+q(dsOwner));
+    }
     if(lean.has(kind)){
       // The serving grants below name the lean helpers explicitly. Unrelated
       // login roles must not inherit their default PUBLIC execute privilege.
