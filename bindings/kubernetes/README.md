@@ -91,7 +91,8 @@ memory stays the residentMax plan below). Requests only, no CPU limit. An author
 Basis in the tier file's comment.
 
 - **Seed with the same K:** `NS_EVALUATOR_WORKERS=K scripts/secrets.sh seed ...` (the inventory's
-  `seed.environment` names it). Bootstrap records K; changing K needs a fresh namespace.
+  `seed.environment` names it). A K change does not need a fresh namespace ("Changing K"); whether a move
+  between K=1 and K>1 needs a re-seed (`NS_EVALUATOR_WORKERS` changes the seed's role directories) is for the drill to show.
 
 Role Secret files are copied from Kubernetes symlinks into regular 0400 files inside private 0700
 directories. This includes extensionless source token files. The installer test passes the copied
@@ -148,8 +149,6 @@ set waits with what an unready Pod has already opened: the operation pool, the r
 attempt, and for the evaluator its read pool (`kChangeOverlap` in the inventory; read-derived at core
 `1978ffd29`, so the K-CHANGE-DRILL reads connections back against it). The old Pods' transient
 connections are counted too. The budget is the larger of the steady set and this overlap, never two steady sets.
-Credentials seeded for the install's K are unchanged by this procedure; whether a K change needs a new
-`NS_EVALUATOR_WORKERS` seed is measured by the drill, not asserted here.
 
 ## PostgreSQL sizing and its own node
 
