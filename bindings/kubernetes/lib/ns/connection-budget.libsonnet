@@ -16,6 +16,14 @@
 //                     --max-old-space-size (MiB) in the evaluator command. Without it V8's default
 //                     old-space limit (about 4 GB on the 64-bit Node 24 image) ends the process
 //                     ("JavaScript heap out of memory", exit 139) below the planned request.
+//   realtime V8 heap ceiling = max(v8DefaultHeapMiB, ceil(realtimeMemory.heapHeadroom x planned realtime
+//                     memory request)), the same node flag in the realtime command (RT-GC-DENSITY, measured n = 1,
+//                     2026-12-03: at 900 watched per slice the default ceiling put realtime at ELU 0.98 and frame
+//                     p95 91 s; the flag from this rule, 8,295 MiB, gave ELU 0.55 and p95 4.9 s). The floor keeps
+//                     every tier at or above V8's default (4,288 MiB measured in the Node 24 image), so a small
+//                     slice never gets a lower ceiling than before. The planned request is the tier's
+//                     roleRequests.realtime.memory, else the typical request; an authored request above the
+//                     ceiling is refused by the invariants (check/invariants.js), as for the evaluator.
 //   residentMax     = min(tenantCount, ceil(mean + z × sqrt(mean × (1 − 1/K)))), mean = tenantCount / K,
 //                     z = residentHeadroomZ (default 4.5). Ownership is sha256-range-v1 over tenant ids
 //                     unknown at render time, so the busiest slice is Binomial(tenantCount, 1/K) above the
@@ -76,6 +84,9 @@
     // count: 1.392 x (253.5 + 4.4809 x residents) <= h x (1,483 + 4.97 x residents) for all residents
     // when h >= 1.392 x 4.4809 / 4.97 = 1.2541; rounded up to 1.26.
     evaluatorMemory: { baseMiB: 1483, perResidentMiB: 4.97, heapHeadroom: 1.26 },
+    // Realtime: heapHeadroom 1.5 is the factor the measured RT-GC-DENSITY arm ran (ceil(1.5 x 5,530) = 8,295 MiB);
+    // v8DefaultHeapMiB is heap_size_limit read in the app image (Node 24.22.1, no flag, 16 GiB or more of host).
+    realtimeMemory: { heapHeadroom: 1.5, v8DefaultHeapMiB: 4288 },
     residentHeadroomZ: 4.5,
     // A tier with `slices` sizes max_connections for this multiple of its own K per role (K-CHANGE-A1): a
     // K change inside it does not restart PostgreSQL. The same multiple bounds the old set the namespace
@@ -95,6 +106,9 @@
     local em = std.mergePatch(d.evaluatorMemory, std.get(c, 'evaluatorMemory', {}));
     assert std.isNumber(em.baseMiB) && em.baseMiB > 0 && std.isNumber(em.perResidentMiB) && em.perResidentMiB >= 0 : 'evaluatorMemory needs a positive baseMiB and a non-negative perResidentMiB';
     assert std.isNumber(em.heapHeadroom) && em.heapHeadroom >= 1 && em.heapHeadroom <= 4 : 'evaluatorMemory.heapHeadroom must be a number from 1 to 4 (the V8 heap ceiling is never below the memory request)';
+    local rm = std.mergePatch(d.realtimeMemory, std.get(c, 'realtimeMemory', {}));
+    assert std.isNumber(rm.heapHeadroom) && rm.heapHeadroom >= 1 && rm.heapHeadroom <= 4 : 'realtimeMemory.heapHeadroom must be a number from 1 to 4 (the V8 heap ceiling is never below the memory request)';
+    assert std.isNumber(rm.v8DefaultHeapMiB) && rm.v8DefaultHeapMiB == std.floor(rm.v8DefaultHeapMiB) && rm.v8DefaultHeapMiB > 0 : 'realtimeMemory.v8DefaultHeapMiB must be a positive integer';
     local perConn = std.get(c, 'postgresPerConnectionMiB', d.postgresPerConnectionMiB);
     assert std.isNumber(perConn) && perConn >= 0 : 'postgresPerConnectionMiB must be non-negative';
     // Effective maintenance_work_mem (tier settings, then explicit postgresSettings; nightscout.libsonnet
@@ -166,6 +180,10 @@
     local residentMax = std.min(c.tenantCount, std.ceil(mean + z * std.sqrt(mean * (1 - 1 / ke))));
     local memoryRequestMiB = std.ceil(em.baseMiB + em.perResidentMiB * residentMax);
     local heapMiB = std.ceil(em.heapHeadroom * memoryRequestMiB);
+    // Realtime planned memory request: the tier's per-slice request, else the typical request.
+    local tierRoleRequests = if tierName == null then {} else std.get(std.get(tiersAll, tierName, {}), 'roleRequests', {});
+    local realtimeRequestMiB = $.mib(std.get(std.get(tierRoleRequests, 'realtime', {}), 'memory', (import 'typical-requests.json').realtime.memory));
+    local realtimeHeapMiB = std.max(rm.v8DefaultHeapMiB, std.ceil(rm.heapHeadroom * realtimeRequestMiB));
     {
       pools: p,
       perPod: perPod,
@@ -197,6 +215,14 @@
       // The evaluator command: the V8 heap ceiling is a node flag, never NODE_OPTIONS (the private
       // role environment refuses NODE_OPTIONS in both bindings).
       evaluatorCommand: ['node', '--max-old-space-size=' + std.toString(heapMiB), 'deploy/multitenant/entrypoint.js', 'evaluator'],
+      realtime: {
+        memoryRequestMiB: realtimeRequestMiB,
+        heapHeadroom: rm.heapHeadroom,
+        v8DefaultHeapMiB: rm.v8DefaultHeapMiB,
+        heapMiB: realtimeHeapMiB,
+      },
+      // Realtime takes the evaluator's rule (RT-GC-DENSITY), with V8's default as the floor.
+      realtimeCommand: ['node', '--max-old-space-size=' + std.toString(realtimeHeapMiB), 'deploy/multitenant/entrypoint.js', 'realtime'],
       // Environment each role process receives (NS_POOL_<ROLE>_MAX; core pool-config.js).
       env(role)::
         [{ name: 'NS_POOL_OPERATION_MAX', value: std.toString(p.operation) }] +

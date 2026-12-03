@@ -222,6 +222,14 @@ function checks (all, inventory, composeDir, envMain) {
     const env = Object.fromEntries((podSpec(w).containers.find(c => c.name === 'realtime').env || []).map(e => [e.name, e]));
     if (env.NS_SLICE_COUNT?.value !== String(w.spec.replicas) || w.spec.replicas !== inventory.slices.realtime) fail('NS_SLICE_COUNT and replicas must both be slices.realtime');
     if (env.NS_SLICE_ORDINAL?.valueFrom?.fieldRef?.fieldPath !== "metadata.labels['apps.kubernetes.io/pod-index']") fail('NS_SLICE_ORDINAL must come from the pod-index label');
+    // The realtime heap ceiling (RT-GC-DENSITY): one node flag, max(V8 default, ceil(headroom x planned request)),
+    // at or above the rendered request; never NODE_OPTIONS.
+    const container = podSpec(w).containers.find(c => c.name === 'realtime'), plan = inventory.connectionBudget?.realtime || {};
+    if (JSON.stringify(container.command) !== JSON.stringify(['node', '--max-old-space-size=' + plan.heapMiB, 'deploy/multitenant/entrypoint.js', 'realtime'])) fail('realtime runs the entrypoint directly with the planned V8 heap ceiling');
+    const q = String(container.resources?.requests?.memory || ''), unit = { Mi: 1, Gi: 1024 }[q.slice(-2)];
+    const request = unit ? Number(q.slice(0, -2)) * unit : NaN;
+    if (!(Number.isInteger(plan.heapMiB) && plan.heapMiB >= plan.v8DefaultHeapMiB && plan.heapMiB >= plan.memoryRequestMiB && plan.heapMiB >= request)) fail('the realtime V8 heap ceiling (' + plan.heapMiB + ' MiB) must be at or above V8\'s default and its memory request (' + q + ')');
+    if ((container.env || []).some(e => e.name === 'NODE_OPTIONS')) fail('realtime takes no NODE_OPTIONS');
   });
 
   run('role-probes', fail => {

@@ -46,6 +46,8 @@
     pools: {},
     // Evaluator memory request base + per resident x residentMax (busiest-slice bound); refit inputs.
     evaluatorMemory: {},
+    // Realtime V8 heap ceiling: max(v8DefaultHeapMiB, ceil(heapHeadroom x planned request)) (connection-budget.libsonnet).
+    realtimeMemory: {},
     // Writer-driven is the only input transport; the field is kept for existing binding inputs.
     inputTransport: 'writer-driven',
     slices: { realtime: 1, evaluator: 1 },
