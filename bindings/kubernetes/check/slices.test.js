@@ -101,12 +101,19 @@ test('realtime K=2: every internal caller addresses the tenant owner Pod', { ski
 
 // socket-edge replicas (lane E, 2026-11-24): rendered from realtime K unless socketEdge.replicas
 // states a count; it inherited ui's replicas: 1 before. Stateless routing: no client affinity.
-test('socket-edge replicas follow realtime K or the stated socketEdge.replicas', () => {
+test('socket-edge replicas follow realtime K up to 16, or the stated socketEdge.replicas', () => {
   for (const k of [2, 4, 8]) {
     const r = render({ slices: { realtime: k } });
     assert.equal(r.status, 0, r.error);
     assert.equal(r.value.socketEdge.deployment.spec.replicas, k, 'K=' + k);
     assert.equal(r.value.ui.deployment.spec.replicas, 1, 'ui keeps one replica');
+  }
+  // Above 16 the default stops at 16 (the stated count's limit), so a tier K above 16 renders.
+  for (const k of [17, 32]) {
+    const r = render({ slices: { realtime: k } });
+    assert.equal(r.status, 0, r.error);
+    assert.equal(r.value.socketEdge.deployment.spec.replicas, 16, 'K=' + k);
+    assert.equal(JSON.parse(r.value.socketEdge.deployment.spec.template.spec.containers[0].env.find(e => e.name === 'NS_REALTIME_STATIC_ROUTE_MAP').value).upstreams.length, k, 'every replica routes all K slices');
   }
   const stated = render({ slices: { realtime: 2 }, socketEdge: { replicas: 3 } });
   assert.equal(stated.status, 0, stated.error);

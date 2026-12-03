@@ -54,6 +54,8 @@ At K>1 the binding adds a `socket-edge` Deployment (the Compose `socket-edge.js`
 against `slice.js`) that routes each tenant's realtime connections to its owning Pod by its stable
 DNS name `realtime-k<K>-<n>.realtime-peers`; the edge nginx `realtime` upstream points at it, and the
 evaluator receives `NS_REALTIME_SLICE_PEERS` in ordinal order. At K=1 none of this is rendered.
+socket-edge runs min(K, 16) replicas unless `socketEdge.replicas` states a count (1 to 16); every replica
+routes all K slices by the same static map and holds no session state.
 The socket-edge runs the application image's `deploy/multitenant/socket-edge.js` (`static-ownership.js` loads its
 route map). Images built before that loader accepted K 1 to 32 refuse a K above 8 when the socket-edge starts, so a
 realtime K above 8 needs an application image built from a deploy commit that includes it.

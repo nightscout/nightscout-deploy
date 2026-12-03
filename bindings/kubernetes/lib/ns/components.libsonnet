@@ -203,14 +203,14 @@
         // Compose: socket-edge extends ui (same documents and registry reader, another command).
         local ui = raw.ui.deployment,
         local upstreams = [realtimePod(i, 1339) for i in std.range(0, k - 1)],
-        // Replicas: socketEdge.replicas, or realtime K when null (one edge process per realtime
-        // slice). socket-edge keeps no per-connection state that pins a client: the route is
+        // Replicas: socketEdge.replicas, or min(realtime K, 16) when null (one edge process per realtime
+        // slice, at most the 16 the stated count allows, so a tier K above 16 renders without an authored count). socket-edge keeps no per-connection state that pins a client: the route is
         // sha256-range-v1 of the tenant over the static map, identical in every replica; the
         // engine.io session lives in the owning realtime Pod; a polling request or an upgrade may
         // reach any replica through the Service. The strategy stays ui's Recreate (the binding's
         // invariant for every Deployment, check/invariants.js).
         local requested = std.get(std.get(c, 'socketEdge', {}), 'replicas', null),
-        local replicas = if requested == null then k else requested,
+        local replicas = if requested == null then std.min(k, 16) else requested,
         assert std.isNumber(replicas) && replicas == std.floor(replicas) && replicas >= 1 && replicas <= 16 : 'socketEdge.replicas must be null or an integer 1..16',
         deployment: ui + {
           metadata: meta('socket-edge', 'socket-edge'),

@@ -95,10 +95,8 @@ test('inside a tier, the PostgreSQL Pod template is the same at every K up to th
     assert.equal(first.status, 0, tier + ' ' + first.error);
     const tierK = first.value.components.evaluator.statefulset.spec.replicas;
     assert.deepEqual(first.inventory.connectionBudget.kChangeCeiling, ceiling, tier);
-    // socket-edge replicas default to realtime K and are limited to 16 (components.libsonnet), so a K above 16 authors them.
-    const edge = slices => slices.realtime > 16 ? { socketEdge: { replicas: 16 } } : {};
     for (const slices of [{ evaluator: 1, realtime: 1 }, { evaluator: 2, realtime: 2 }, { evaluator: tierK + 1, realtime: ceiling.realtime - 1 }, ceiling]) {
-      const r = render({ postgresSizing: tier, slices, ...edge(slices) });
+      const r = render({ postgresSizing: tier, slices });
       assert.equal(r.status, 0, tier + ' ' + JSON.stringify(slices) + ' ' + r.error);
       assert.equal(pgTemplate(r), pgTemplate(first), tier + ' ' + JSON.stringify(slices));
       assert.equal(maxConnections(r), maxConnections(first));
@@ -108,7 +106,7 @@ test('inside a tier, the PostgreSQL Pod template is the same at every K up to th
     assert.equal(first.inventory.connectionBudget.kChangeOverlap, undefined);
     // A K above the ceiling refuses, naming the tier and the way out.
     const overSlices = { evaluator: ceiling.evaluator + 1, realtime: ceiling.realtime + 1 };
-    const over = render({ postgresSizing: tier, slices: overSlices, ...edge(overSlices) });
+    const over = render({ postgresSizing: tier, slices: overSlices });
     assert.notEqual(over.status, 0, tier); assert.match(over.error, new RegExp('the ' + tier + ' tier sizes max_connections'));
   }
   assert.notEqual(maxConnections(render({ postgresSizing: '1k' })), maxConnections(render({ postgresSizing: '3k' })));
