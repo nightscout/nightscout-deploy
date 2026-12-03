@@ -32,7 +32,7 @@
     "largest slice (mean + 3 sd: 238 at 1k K 5 -> 1800Mi; 275 at 3k K 13 -> 2000Mi; 284 at 5k K 21 -> 2100Mi), every tenant watched,",
     "rounded up to 100Mi; realtime CPU at KSIZE's rate (350m per 333; steady 0.377-0.403 cores at 366-403 watched) at the mean slice,",
     "rounded up to 5m: 210m at 200 (1k), 245m at 231 (3k), 250m at 238 (5k). The realtime V8 heap ceiling is",
-    "max(4,288 MiB, ceil(1.5 x request)) (connection-budget.libsonnet), the V8 default at every tier here. Evaluator CPU 520m =",
+    "max(4,288 MiB, ceil(1.26 x request), the evaluator's heapHeadroom) (connection-budget.libsonnet), the V8 default at every tier here. Evaluator CPU 520m =",
     "1.003-1.037 cores at about 997 served, scaled to 500 (1k, 3k) and 556 (5k: 580m); evaluator memory stays the binding's",
     "residentMax plan (above launch 2b's 5.3 GiB at 997 scaled to the slice). Requests only: no CPU limit (main-thread-bound",
     "roles, priming runs at ELU near 1). Authored resources win."

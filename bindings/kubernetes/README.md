@@ -92,7 +92,7 @@ deployment authors its K and its busiest realtime slice primes past the bound (r
 recorded in the inventory, not enforced. The same tiers carry `roleRequests`, each slice's use at the tier's slice
 size: realtime 210m/1800Mi (1k), 245m/2000Mi (3k), 250m/2100Mi (5k) (memory at the largest slice, every tenant
 watched), evaluator 520m (1k, 3k) or 580m (5k) (its memory stays the residentMax plan below). Realtime runs with
-`--max-old-space-size` = max(4,288, ceil(1.5 x its planned request)) MiB, V8's default at these tiers. Requests only,
+`--max-old-space-size` = max(4,288, ceil(1.26 x its planned request)) MiB (the evaluator's heapHeadroom), V8's default at these tiers. Requests only,
 no CPU limit. An authored `resources` value wins per field. A tier's K-change ceiling is 2 x K, at most 32.
 Basis in the tier file's comment.
 
