@@ -151,7 +151,7 @@
     local pods = podsAt(ke, kr);
     local steady = budgetAt(pods);
     // K change (K-CHANGE-A1, drill 2026-12-02): `tk apply` creates the new set beside the old, `tk prune`
-    // removes the old; both exist in between. A tier that carries `slices` (1k, 3k) sizes max_connections
+    // removes the old; both exist in between. A tier that carries `slices` (1k, 3k, 5k) sizes max_connections
     // for kChangeCeilingFactor x its own K per role, a constant of the tier: a K change inside the ceiling
     // leaves the PostgreSQL Pod template unchanged, so PostgreSQL does not restart. A K above the ceiling
     // refuses (raise it with postgresMaxConnections, which restarts PostgreSQL once; so does a tier change).
@@ -161,8 +161,10 @@
     // ceiling and a waiting new set of 3 per Pod, up to 3 x ceiling above the ceiling steady budget.
     local tierSlices = if std.isString(tierName) && std.objectHas(tiersAll, tierName) then std.get(tiersAll[tierName], 'slices', {}) else {};
     local tiered = std.objectHas(tierSlices, 'evaluator') && std.objectHas(tierSlices, 'realtime');
-    local ceiling = if tiered then { evaluator: d.kChangeCeilingFactor * tierSlices.evaluator, realtime: d.kChangeCeilingFactor * tierSlices.realtime }
-                    else { evaluator: d.kChangeCeilingFactor * ke, realtime: d.kChangeCeilingFactor * kr };
+    // At most 32, the largest K the binding renders (C5(6)): a 5k tier's realtime K 21 gets a ceiling of 32, not 42.
+    local capK(x) = std.min(32, x);
+    local ceiling = if tiered then { evaluator: capK(d.kChangeCeilingFactor * tierSlices.evaluator), realtime: capK(d.kChangeCeilingFactor * tierSlices.realtime) }
+                    else { evaluator: capK(d.kChangeCeilingFactor * ke), realtime: capK(d.kChangeCeilingFactor * kr) };
     local reference = if tiered then budgetAt(podsAt(ceiling.evaluator, ceiling.realtime)) else steady;
     local pools = steady.pools, transient = steady.transient, budget = steady.budget;
     local explicit = std.get(c, 'postgresMaxConnections', null);

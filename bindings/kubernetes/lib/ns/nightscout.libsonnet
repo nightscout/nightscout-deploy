@@ -193,7 +193,7 @@
   // slices.evaluator is the operator override. Neither set: K = 1 (the default). A derived K above 32
   // refuses the render; raise the target or author slices.evaluator. K changes only by a planned
   // restart (C5(3)): a roster change that moves the derived K is a K change.
-  // A postgresSizing tier that carries `slices` (1k and 3k, ruling 2026-12-02, sized for Xeon 8168 on
+  // A postgresSizing tier that carries `slices` (1k, 3k and 5k, rulings 2026-12-02/03, sized for Xeon 8168 on
   // g-8vcpu-32gb application nodes) supplies each role's K when neither an authored slices value nor
   // evaluatorTenantsPerSlice sets it.
   config(overrides)::

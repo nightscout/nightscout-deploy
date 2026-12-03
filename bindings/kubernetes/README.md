@@ -81,20 +81,19 @@ tenants). The target comes from the capacity runs (the evaluator stage's level, 
 binding has no default for it. A roster change that moves the derived K is a K change: see "Changing K" below. The render inventory reports the resolved `slices`.
 
 **K per tier** (maintainer rulings 2026-12-02, alignment execution log `6af8c1b3e0` item 3, `82ea55e93f` and
-`d8f296a7a4`; provisional, refitted from the first operator's observed per-slice use). The `1k` and `3k`
-`postgresSizing` tiers also carry the application K, sized on g-8vcpu-32gb application nodes for the slower Xeon 8168
-a DigitalOcean g- pool may draw: 1k evaluator K 2, realtime K 2; 3k evaluator K 6, realtime K 9 (maintainer 2026-12-03: 3k realtime K 9 on the 8168; DigitalOcean does not let us choose CPU, so the tier takes the 8168 figure). Both roles are sized
-by T1 at planned peak (C5(3)), and each slice role runs at least 2 slices, so a rolling update or the loss of one pod
-affects part of the tenants, never all of them (1k realtime is 2 by that floor; T1 alone gives 1). Recovery from a
-planned restart is reported, not a sizing term: realtime priming is predicted at about 260-280 s per slice at the earlier 3k K 3 (read-derived; shorter at K 9, which is not yet re-predicted)
-and 140-150 s at 1k K 2, inside the soft 5-minute target, during which that slice's followers are reconnecting. A
-role's authored `slices` value wins, and `evaluatorTenantsPerSlice` wins over the tier for the evaluator; 5k and 10k
-carry no K. On a pool held to 8358-class CPUs 3k needs evaluator 4 and realtime 2. The tier's `appNodeSize` is
-recorded in the inventory, not enforced: 1k fits on 2 such nodes and 3k on 3 (fit check against launch 2b's measured
-node capacity). The same tiers carry `roleRequests`, each slice's use at the tier's slice size: realtime 525m and
-3600Mi (1k, 500 per slice) or 350m and 2600Mi (3k, 333 per slice) (memory at the largest slice, every tenant
-watched), evaluator 520m (its memory stays the residentMax plan below). Requests only, no CPU limit. An authored
-`resources` value wins per field.
+`d8f296a7a4`, and the ready-bound rule of 2026-12-03; provisional, refitted from the first operator's observed per-slice
+use). The `1k`, `3k` and `5k` `postgresSizing` tiers also carry the application K, sized on g-8vcpu-32gb application
+nodes for the slower Xeon 8168 a DigitalOcean g- pool may draw: 1k evaluator K 2, realtime K 5; 3k 6 and 13; 5k 9 and
+21. Evaluator K is sized by T1 at planned peak (C5(3)). Realtime K is sized so that a slice's priming after a planned
+restart, 20 s + busiest slice x 0.225 s (busiest by the binding's own residentMax rule), fits the 90 s ready bound.
+Each slice role runs at least 2 slices. 10k carries no K: the realtime rule gives 42, above the 1..32 bound, so a 10k
+deployment authors its K and its busiest realtime slice primes past the bound (read-derived). A role's authored
+`slices` value wins, and `evaluatorTenantsPerSlice` wins over the tier for the evaluator. The tier's `appNodeSize` is
+recorded in the inventory, not enforced. The same tiers carry `roleRequests`, each slice's use at the tier's slice
+size: realtime 210m/1800Mi (1k), 245m/2000Mi (3k), 250m/2100Mi (5k) (memory at the largest slice, every tenant
+watched), evaluator 520m (1k, 3k) or 580m (5k) (its memory stays the residentMax plan below). Realtime runs with
+`--max-old-space-size` = max(4,288, ceil(1.5 x its planned request)) MiB, V8's default at these tiers. Requests only,
+no CPU limit. An authored `resources` value wins per field. A tier's K-change ceiling is 2 x K, at most 32.
 Basis in the tier file's comment.
 
 - **Seed with the same K:** `NS_EVALUATOR_WORKERS=K scripts/secrets.sh seed ...` (the inventory's
@@ -148,13 +147,13 @@ evaluator K change. A realtime K change also restarts the socket-edge Deployment
   enabled does it in one step. Skipping `tk prune` is safe, but leaves the new set waiting unready while
   the old set keeps serving every tenant; run `tk prune` to complete the change.
 - **PostgreSQL restarts only on a tier change (or a K above the tier ceiling).** `max_connections` is in the
-  PostgreSQL Pod template. A tier that carries `slices` (1k, 3k) renders it from the connection budget at
+  PostgreSQL Pod template. A tier that carries `slices` (1k, 3k, 5k) renders it from the connection budget at
   2 x the tier's own K per role (`kChangeCeilingFactor`; the tier's constant: 1k 4 and 4, 3k 12 and 18), so any
   K change whose steady budget fits that value renders the same PostgreSQL Pod template and leaves PostgreSQL
   running; `previousSlices` is not an input. Still restarting PostgreSQL: a change of tier, of `apiReplicas`,
   of `pools`, of vcpool, an authored or changed `postgresMaxConnections`, and a K whose budget exceeds the tier
   value (the render refuses, naming the tier; raise `postgresMaxConnections` and accept one restart). With no
-  tier, or a tier without `slices` (5k, 10k), `max_connections` still follows K, so every K change restarts it:
+  tier, or a tier without `slices` (10k), `max_connections` still follows K, so every K change restarts it:
   pin `postgresMaxConnections` to the larger K's budget first.
 - **K down and the quota.** The namespace quota allows each sliced set its own copies plus the larger of its
   own and the ceiling (the tier's 2 x K, else 2 x the rendered K), so a K down from inside a tier's ceiling
@@ -314,7 +313,7 @@ three transient health and readiness clients per serving Pod, the three superuse
 clinical slots (`reserved_connections`). It is never below 140. Pool sizes are inputs
 (`{"pools": {"api": 4, "realtime": 4, "evaluator": 4, "operation": 8, "read": 2}}`, the core
 defaults) and reach each role as `NS_POOL_<ROLE>_MAX`. With 2 api replicas and evaluator and realtime
-K = 1, 2, 4 and 8 the budget is 205, 248, 334 and 506. A tier with `slices` (1k, 3k) renders the budget at 2 x its own K per role instead, so a K change inside that
+K = 1, 2, 4 and 8 the budget is 205, 248, 334 and 506. A tier with `slices` (1k, 3k, 5k) renders the budget at 2 x its own K per role instead, so a K change inside that
 ceiling does not move it (see Changing K); a render above it refuses. An explicit `postgresMaxConnections` (44 to
 10,000) must hold the budget, or the render refuses. The PostgreSQL memory request adds 2 MiB per
 connection above 140 to its typical request.

@@ -157,12 +157,13 @@ test('/dev/shm follows maintenance_work_mem (any PostgreSQL unit) times the main
   assert.match(bad.error, /maintenance_work_mem/);
 });
 
-// Rulings 2026-12-02 (alignment 6af8c1b3e0 item 3; 82ea55e93f, K from T1 at planned peak only; d8f296a7a4, at least 2
-// slices per slice role): 1k evaluator K 2, realtime K 2; 3k evaluator K 6, realtime K 9 (maintainer 2026-12-03: 3k realtime K 9 on 8168; DigitalOcean does not let us choose CPU) on g-8vcpu-32gb application nodes.
-// An authored slices value or evaluatorTenantsPerSlice wins; 5k and 10k carry none.
-test('tier K defaults and per-slice requests: 1k 2/2 and 3k 6/9; authored slices and evaluatorTenantsPerSlice win; 5k and 10k stay K 1', () => {
+// Rulings 2026-12-02 (alignment 6af8c1b3e0 item 3; 82ea55e93f; d8f296a7a4, at least 2 slices per slice role) and the
+// ready-bound rule (maintainer 2026-12-03: 20 s + busiest slice x 0.225 s within 90 s on 8168): 1k evaluator K 2,
+// realtime K 5; 3k 6 / 13; 5k 9 / 21, on g-8vcpu-32gb application nodes. An authored slices value or
+// evaluatorTenantsPerSlice wins; 10k carries none (its rule K, 42, is above the 1..32 bound).
+test('tier K defaults and per-slice requests: 1k 2/5, 3k 6/13, 5k 9/21; authored slices and evaluatorTenantsPerSlice win; 10k stays K 1', () => {
   const env = (spec, role, name) => spec.containers.find(c => c.name === role).env.find(row => row.name === name);
-  for (const [name, tenantCount, ek, rk, rtCpu, rtMem] of [['1k', 1000, 2, 2, '525m', '3600Mi'], ['3k', 3000, 6, 9, '350m', '2600Mi']]) {
+  for (const [name, tenantCount, ek, rk, rtCpu, rtMem, evCpu] of [['1k', 1000, 2, 5, '210m', '1800Mi', '520m'], ['3k', 3000, 6, 13, '245m', '2000Mi', '520m'], ['5k', 5000, 9, 21, '250m', '2100Mi', '580m']]) {
     const r = render({ postgresSizing: name, tenantCount, storage: { mode: 'dynamic' }, profile: 'standard' });
     assert.equal(r.status, 0, r.error);
     assert.deepEqual(r.value.inventoryOut.slices, { evaluator: ek, realtime: rk }, name);
@@ -184,7 +185,7 @@ test('tier K defaults and per-slice requests: 1k 2/2 and 3k 6/9; authored slices
     // Per-slice requests at the ruled slice size; requests only, no CPU limit.
     const rtc = rt.spec.template.spec.containers.find(c => c.name === 'realtime'), evc = ev.spec.template.spec.containers.find(c => c.name === 'evaluator');
     assert.deepEqual([rtc.resources.requests.cpu, rtc.resources.requests.memory], [rtCpu, rtMem]);
-    assert.equal(evc.resources.requests.cpu, '520m');
+    assert.equal(evc.resources.requests.cpu, evCpu);
     assert.equal(rtc.resources.limits, undefined); assert.equal(evc.resources.limits, undefined);
     const authored = render({ postgresSizing: name, tenantCount, slices: { realtime: 1, evaluator: 1 }, resources: { realtime: { requests: { memory: '3Gi' } } } });
     assert.equal(authored.status, 0, authored.error);
@@ -195,7 +196,7 @@ test('tier K defaults and per-slice requests: 1k 2/2 and 3k 6/9; authored slices
     assert.equal(target.status, 0, target.error);
     assert.deepEqual(target.value.inventoryOut.slices, { evaluator: 1, realtime: rk });
   }
-  for (const name of ['5k', '10k']) {
+  for (const name of ['10k']) {
     const r = render({ postgresSizing: name, storage: { mode: 'dynamic' }, profile: 'standard' });
     assert.equal(r.status, 0, r.error);
     assert.deepEqual(r.value.inventoryOut.slices, { evaluator: 1, realtime: 1 }, name);
