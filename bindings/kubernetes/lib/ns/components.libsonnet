@@ -39,7 +39,7 @@
     local e = c.slices.evaluator;
     assert std.length([r for r in std.objectFields(c.roleEnv) if !std.member(std.objectFields($.ports), r)]) == 0 : 'roleEnv names an unknown role';
     // The Compose private role environment refuses these names (service-environment.js); so does this
-    // binding. The evaluator heap ceiling is a node flag in its command (connection-budget.libsonnet).
+    // binding. The evaluator and realtime heap ceilings are node flags in their commands (connection-budget.libsonnet).
     local refusedEnv = ['NODE_OPTIONS', 'NODE_PATH', 'PATH', 'LD_PRELOAD', 'NS_ENV_FILE'];
     assert std.length([r for r in std.objectFields(c.roleEnv) if std.length([y for y in c.roleEnv[r] if std.member(refusedEnv, y.name)]) > 0]) == 0 : 'roleEnv may not set NODE_OPTIONS, NODE_PATH, PATH, LD_PRELOAD or NS_ENV_FILE';
     assert std.isNumber(e) && e == std.floor(e) && e >= 1 && e <= 32 : 'slices.evaluator must be an integer 1..32';
@@ -94,7 +94,7 @@
         containers: [x + {
           env: x.env + env + targets(role) + sliceEnv(role) + (if std.member(['api', 'evaluator', 'realtime'], role) then [{ name: 'NS_STORAGE_KEYS_NAMESPACE', value: c.storageKeysNamespace }] else []) + [x for x in plan.env(role) if !std.member([y.name for y in (if std.objectHas(c.roleEnv, role) then c.roleEnv[role] else [])], x.name)] + lab.roleEnv(c) + (if std.objectHas(c.roleEnv, role) then c.roleEnv[role] else []),
           ports: x.ports + [{ name: 'int-role', containerPort: $.ports[role] }],
-        } + (if role == 'evaluator' then { command: plan.evaluatorCommand } else {}) + {
+        } + (if role == 'evaluator' then { command: plan.evaluatorCommand } else if role == 'realtime' then { command: plan.realtimeCommand } else {}) + {
           // Core health endpoints on the role's private listener (lib/server/serve/role-health.js).
           // Startup waits up to 5 s x 180 = 900 s for the listener to answer /healthz/live. It is not
           // /healthz/ready: a boot waits for PostgreSQL, up and not ready, for as long as the outage
@@ -203,14 +203,14 @@
         // Compose: socket-edge extends ui (same documents and registry reader, another command).
         local ui = raw.ui.deployment,
         local upstreams = [realtimePod(i, 1339) for i in std.range(0, k - 1)],
-        // Replicas: socketEdge.replicas, or realtime K when null (one edge process per realtime
-        // slice). socket-edge keeps no per-connection state that pins a client: the route is
+        // Replicas: socketEdge.replicas, or min(realtime K, 16) when null (one edge process per realtime
+        // slice, at most the 16 the stated count allows, so a tier K above 16 renders without an authored count). socket-edge keeps no per-connection state that pins a client: the route is
         // sha256-range-v1 of the tenant over the static map, identical in every replica; the
         // engine.io session lives in the owning realtime Pod; a polling request or an upgrade may
         // reach any replica through the Service. The strategy stays ui's Recreate (the binding's
         // invariant for every Deployment, check/invariants.js).
         local requested = std.get(std.get(c, 'socketEdge', {}), 'replicas', null),
-        local replicas = if requested == null then k else requested,
+        local replicas = if requested == null then std.min(k, 16) else requested,
         assert std.isNumber(replicas) && replicas == std.floor(replicas) && replicas >= 1 && replicas <= 16 : 'socketEdge.replicas must be null or an integer 1..16',
         deployment: ui + {
           metadata: meta('socket-edge', 'socket-edge'),

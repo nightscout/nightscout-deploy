@@ -125,8 +125,8 @@
     // Opt-in vcpool role (vcpool.libsonnet): the tenant-side Nightscout connector. Off by default; off
     // renders nothing extra.
     vcpool: (import 'vcpool.libsonnet').defaults,
-    // socket-edge (realtime K>1 only, components.libsonnet): replicas null = realtime K, one per
-    // realtime slice; an integer 1..16 is the operator's stated count. Each replica routes every
+    // socket-edge (realtime K>1 only, components.libsonnet): replicas null = min(realtime K, 16), one per
+    // realtime slice up to 16; an integer 1..16 is the operator's stated count. Each replica routes every
     // tenant by the same static map and holds no session state, so no client is pinned to one.
     socketEdge: { replicas: null },
     resources: {
@@ -191,7 +191,7 @@
   // slices.evaluator is the operator override. Neither set: K = 1 (the default). A derived K above 32
   // refuses the render; raise the target or author slices.evaluator. K changes only by a planned
   // restart (C5(3)): a roster change that moves the derived K is a K change.
-  // A postgresSizing tier that carries `slices` (1k and 3k, ruling 2026-12-02, sized for Xeon 8168 on
+  // A postgresSizing tier that carries `slices` (1k, 3k and 5k, rulings 2026-12-02/03, sized for Xeon 8168 on
   // g-8vcpu-32gb application nodes) supplies each role's K when neither an authored slices value nor
   // evaluatorTenantsPerSlice sets it.
   config(overrides)::

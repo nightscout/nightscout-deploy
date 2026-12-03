@@ -90,15 +90,13 @@ const pgTemplate = r => JSON.stringify(r.value.postgres.statefulset.spec.templat
 const maxConnections = r => Number(r.value.postgres.statefulset.spec.template.spec.containers.find(c => c.name === 'postgres').args.find(a => a.startsWith('max_connections=')).split('=')[1]);
 
 test('inside a tier, the PostgreSQL Pod template is the same at every K up to the tier ceiling, and a tier change moves it', () => {
-  for (const [tier, ceiling] of [['1k', { evaluator: 4, realtime: 4 }], ['3k', { evaluator: 12, realtime: 18 }]]) {
+  for (const [tier, ceiling] of [['1k', { evaluator: 4, realtime: 10 }], ['3k', { evaluator: 12, realtime: 26 }], ['5k', { evaluator: 18, realtime: 32 }]]) {
     const first = render({ postgresSizing: tier });
     assert.equal(first.status, 0, tier + ' ' + first.error);
     const tierK = first.value.components.evaluator.statefulset.spec.replicas;
     assert.deepEqual(first.inventory.connectionBudget.kChangeCeiling, ceiling, tier);
-    // socket-edge replicas default to realtime K and are limited to 16 (components.libsonnet), so a K above 16 authors them.
-    const edge = slices => slices.realtime > 16 ? { socketEdge: { replicas: 16 } } : {};
     for (const slices of [{ evaluator: 1, realtime: 1 }, { evaluator: 2, realtime: 2 }, { evaluator: tierK + 1, realtime: ceiling.realtime - 1 }, ceiling]) {
-      const r = render({ postgresSizing: tier, slices, ...edge(slices) });
+      const r = render({ postgresSizing: tier, slices });
       assert.equal(r.status, 0, tier + ' ' + JSON.stringify(slices) + ' ' + r.error);
       assert.equal(pgTemplate(r), pgTemplate(first), tier + ' ' + JSON.stringify(slices));
       assert.equal(maxConnections(r), maxConnections(first));
@@ -107,9 +105,11 @@ test('inside a tier, the PostgreSQL Pod template is the same at every K up to th
     // previousSlices is not an input any more: it neither validates nor moves the template.
     assert.equal(first.inventory.connectionBudget.kChangeOverlap, undefined);
     // A K above the ceiling refuses, naming the tier and the way out.
+    // A ceiling capped at 32 (5k realtime) is the binding's own 1..32 bound instead.
     const overSlices = { evaluator: ceiling.evaluator + 1, realtime: ceiling.realtime + 1 };
-    const over = render({ postgresSizing: tier, slices: overSlices, ...edge(overSlices) });
-    assert.notEqual(over.status, 0, tier); assert.match(over.error, new RegExp('the ' + tier + ' tier sizes max_connections'));
+    const over = render({ postgresSizing: tier, slices: overSlices });
+    assert.notEqual(over.status, 0, tier);
+    assert.match(over.error, ceiling.realtime === 32 ? /slices.realtime must be an integer 1..32/ : new RegExp('the ' + tier + ' tier sizes max_connections'));
   }
   assert.notEqual(maxConnections(render({ postgresSizing: '1k' })), maxConnections(render({ postgresSizing: '3k' })));
   // Red control: without a tier the value follows K (the property is the tier's, not an accident of the render).
@@ -122,10 +122,10 @@ test('inside a tier, the PostgreSQL Pod template is the same at every K up to th
 
 test('the namespace quota allows an old set up to the ceiling, without a previous-K input', () => {
   const quotaPods = r => Number(r.value.budget.resourceQuota.spec.hard.pods);
-  // Same K, with and without the 1k tier (ceiling 4 per role against 2 x K = 2): only the sliced sets differ,
-  // each allowed its own copies + max(own, ceiling).
+  // Same K, with and without the 1k tier (ceiling evaluator 4, realtime 10 against 2 x K = 2): only the sliced sets
+  // differ, each allowed its own copies + max(own, ceiling).
   const t1 = render({ postgresSizing: '1k', slices: { evaluator: 1, realtime: 1 } }), n1 = render({ slices: { evaluator: 1, realtime: 1 } });
-  assert.equal(quotaPods(t1) - quotaPods(n1), 2 * ((1 + 4) - (1 + 2)));
+  assert.equal(quotaPods(t1) - quotaPods(n1), ((1 + 4) - (1 + 2)) + ((1 + 10) - (1 + 2)));
   // No tier: the old set may be up to twice the new one (own + max(own, 2 x own)).
   const u = render({ slices: { evaluator: 2, realtime: 2 } }), uBase = render({});
   assert.deepEqual(u.inventory.connectionBudget.kChangeCeiling, { evaluator: 4, realtime: 4 });

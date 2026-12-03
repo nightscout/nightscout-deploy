@@ -16,6 +16,14 @@
 //                     --max-old-space-size (MiB) in the evaluator command. Without it V8's default
 //                     old-space limit (about 4 GB on the 64-bit Node 24 image) ends the process
 //                     ("JavaScript heap out of memory", exit 139) below the planned request.
+//   realtime V8 heap ceiling = max(v8DefaultHeapMiB, ceil(evaluatorMemory.heapHeadroom x planned realtime
+//                     memory request)), the evaluator's rule as the same node flag in the realtime command (RT-GC-DENSITY, measured n = 1,
+//                     2026-12-03: at 900 watched per slice the default ceiling put realtime at ELU 0.98 and frame
+//                     p95 91 s; a flag of 8,295 MiB gave ELU 0.55 and p95 4.9 s). The floor keeps
+//                     every tier at or above V8's default (4,288 MiB measured in the Node 24 image), so a small
+//                     slice never gets a lower ceiling than before. The planned request is the tier's
+//                     roleRequests.realtime.memory, else the typical request; an authored request above the
+//                     ceiling is refused by the invariants (check/invariants.js), as for the evaluator.
 //   residentMax     = min(tenantCount, ceil(mean + z × sqrt(mean × (1 − 1/K)))), mean = tenantCount / K,
 //                     z = residentHeadroomZ (default 4.5). Ownership is sha256-range-v1 over tenant ids
 //                     unknown at render time, so the busiest slice is Binomial(tenantCount, 1/K) above the
@@ -76,6 +84,9 @@
     // count: 1.392 x (253.5 + 4.4809 x residents) <= h x (1,483 + 4.97 x residents) for all residents
     // when h >= 1.392 x 4.4809 / 4.97 = 1.2541; rounded up to 1.26.
     evaluatorMemory: { baseMiB: 1483, perResidentMiB: 4.97, heapHeadroom: 1.26 },
+    // V8's default heap ceiling, the floor of the realtime flag: heap_size_limit read in the app image (Node 24.22.1,
+    // no flag, 16 GiB or more of host; RT-GC-DENSITY). Realtime reuses evaluatorMemory.heapHeadroom (maintainer 2026-12-03).
+    v8DefaultHeapMiB: 4288,
     residentHeadroomZ: 4.5,
     // A tier with `slices` sizes max_connections for this multiple of its own K per role (K-CHANGE-A1): a
     // K change inside it does not restart PostgreSQL. The same multiple bounds the old set the namespace
@@ -137,7 +148,7 @@
     local pods = podsAt(ke, kr);
     local steady = budgetAt(pods);
     // K change (K-CHANGE-A1, drill 2026-12-02): `tk apply` creates the new set beside the old, `tk prune`
-    // removes the old; both exist in between. A tier that carries `slices` (1k, 3k) sizes max_connections
+    // removes the old; both exist in between. A tier that carries `slices` (1k, 3k, 5k) sizes max_connections
     // for kChangeCeilingFactor x its own K per role, a constant of the tier: a K change inside the ceiling
     // leaves the PostgreSQL Pod template unchanged, so PostgreSQL does not restart. A K above the ceiling
     // refuses (raise it with postgresMaxConnections, which restarts PostgreSQL once; so does a tier change).
@@ -147,8 +158,10 @@
     // ceiling and a waiting new set of 3 per Pod, up to 3 x ceiling above the ceiling steady budget.
     local tierSlices = if std.isString(tierName) && std.objectHas(tiersAll, tierName) then std.get(tiersAll[tierName], 'slices', {}) else {};
     local tiered = std.objectHas(tierSlices, 'evaluator') && std.objectHas(tierSlices, 'realtime');
-    local ceiling = if tiered then { evaluator: d.kChangeCeilingFactor * tierSlices.evaluator, realtime: d.kChangeCeilingFactor * tierSlices.realtime }
-                    else { evaluator: d.kChangeCeilingFactor * ke, realtime: d.kChangeCeilingFactor * kr };
+    // At most 32, the largest K the binding renders (C5(6)): a 5k tier's realtime K 21 gets a ceiling of 32, not 42.
+    local capK(x) = std.min(32, x);
+    local ceiling = if tiered then { evaluator: capK(d.kChangeCeilingFactor * tierSlices.evaluator), realtime: capK(d.kChangeCeilingFactor * tierSlices.realtime) }
+                    else { evaluator: capK(d.kChangeCeilingFactor * ke), realtime: capK(d.kChangeCeilingFactor * kr) };
     local reference = if tiered then budgetAt(podsAt(ceiling.evaluator, ceiling.realtime)) else steady;
     local pools = steady.pools, transient = steady.transient, budget = steady.budget;
     local explicit = std.get(c, 'postgresMaxConnections', null);
@@ -166,6 +179,10 @@
     local residentMax = std.min(c.tenantCount, std.ceil(mean + z * std.sqrt(mean * (1 - 1 / ke))));
     local memoryRequestMiB = std.ceil(em.baseMiB + em.perResidentMiB * residentMax);
     local heapMiB = std.ceil(em.heapHeadroom * memoryRequestMiB);
+    // Realtime planned memory request: the tier's per-slice request, else the typical request.
+    local tierRoleRequests = if tierName == null then {} else std.get(std.get(tiersAll, tierName, {}), 'roleRequests', {});
+    local realtimeRequestMiB = $.mib(std.get(std.get(tierRoleRequests, 'realtime', {}), 'memory', (import 'typical-requests.json').realtime.memory));
+    local realtimeHeapMiB = std.max(d.v8DefaultHeapMiB, std.ceil(em.heapHeadroom * realtimeRequestMiB));
     {
       pools: p,
       perPod: perPod,
@@ -197,6 +214,14 @@
       // The evaluator command: the V8 heap ceiling is a node flag, never NODE_OPTIONS (the private
       // role environment refuses NODE_OPTIONS in both bindings).
       evaluatorCommand: ['node', '--max-old-space-size=' + std.toString(heapMiB), 'deploy/multitenant/entrypoint.js', 'evaluator'],
+      realtime: {
+        memoryRequestMiB: realtimeRequestMiB,
+        heapHeadroom: em.heapHeadroom,
+        v8DefaultHeapMiB: d.v8DefaultHeapMiB,
+        heapMiB: realtimeHeapMiB,
+      },
+      // Realtime takes the evaluator's rule (RT-GC-DENSITY), with V8's default as the floor.
+      realtimeCommand: ['node', '--max-old-space-size=' + std.toString(realtimeHeapMiB), 'deploy/multitenant/entrypoint.js', 'realtime'],
       // Environment each role process receives (NS_POOL_<ROLE>_MAX; core pool-config.js).
       env(role)::
         [{ name: 'NS_POOL_OPERATION_MAX', value: std.toString(p.operation) }] +
