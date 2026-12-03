@@ -81,16 +81,16 @@ binding has no default for it. A roster change that moves the derived K is a K c
 **K per tier** (maintainer rulings 2026-12-02, alignment execution log `6af8c1b3e0` item 3, `82ea55e93f` and
 `d8f296a7a4`; provisional, refitted from the first operator's observed per-slice use). The `1k` and `3k`
 `postgresSizing` tiers also carry the application K, sized on g-8vcpu-32gb application nodes for the slower Xeon 8168
-a DigitalOcean g- pool may draw: 1k evaluator K 2, realtime K 2; 3k evaluator K 6, realtime K 3. Both roles are sized
+a DigitalOcean g- pool may draw: 1k evaluator K 2, realtime K 2; 3k evaluator K 6, realtime K 9 (maintainer 2026-12-03: 3k realtime K 9 on the 8168; DigitalOcean does not let us choose CPU, so the tier takes the 8168 figure). Both roles are sized
 by T1 at planned peak (C5(3)), and each slice role runs at least 2 slices, so a rolling update or the loss of one pod
 affects part of the tenants, never all of them (1k realtime is 2 by that floor; T1 alone gives 1). Recovery from a
-planned restart is reported, not a sizing term: realtime priming is predicted at about 260-280 s per slice at 3k K 3
+planned restart is reported, not a sizing term: realtime priming is predicted at about 260-280 s per slice at the earlier 3k K 3 (read-derived; shorter at K 9, which is not yet re-predicted)
 and 140-150 s at 1k K 2, inside the soft 5-minute target, during which that slice's followers are reconnecting. A
 role's authored `slices` value wins, and `evaluatorTenantsPerSlice` wins over the tier for the evaluator; 5k and 10k
 carry no K. On a pool held to 8358-class CPUs 3k needs evaluator 4 and realtime 2. The tier's `appNodeSize` is
 recorded in the inventory, not enforced: 1k fits on 2 such nodes and 3k on 3 (fit check against launch 2b's measured
 node capacity). The same tiers carry `roleRequests`, each slice's use at the tier's slice size: realtime 525m and
-3600Mi (1k, 500 per slice) or 1050m and 6600Mi (3k, 1,000 per slice) (memory at the largest slice, every tenant
+3600Mi (1k, 500 per slice) or 350m and 2600Mi (3k, 333 per slice) (memory at the largest slice, every tenant
 watched), evaluator 520m (its memory stays the residentMax plan below). Requests only, no CPU limit. An authored
 `resources` value wins per field.
 Basis in the tier file's comment.
@@ -147,7 +147,7 @@ evaluator K change. A realtime K change also restarts the socket-edge Deployment
   the old set keeps serving every tenant; run `tk prune` to complete the change.
 - **PostgreSQL restarts only on a tier change (or a K above the tier ceiling).** `max_connections` is in the
   PostgreSQL Pod template. A tier that carries `slices` (1k, 3k) renders it from the connection budget at
-  2 x the tier's own K per role (`kChangeCeilingFactor`; the tier's constant: 1k 4 and 4, 3k 12 and 6), so any
+  2 x the tier's own K per role (`kChangeCeilingFactor`; the tier's constant: 1k 4 and 4, 3k 12 and 18), so any
   K change whose steady budget fits that value renders the same PostgreSQL Pod template and leaves PostgreSQL
   running; `previousSlices` is not an input. Still restarting PostgreSQL: a change of tier, of `apiReplicas`,
   of `pools`, of vcpool, an authored or changed `postgresMaxConnections`, and a K whose budget exceeds the tier
