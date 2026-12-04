@@ -5,9 +5,8 @@ const assert = require('node:assert/strict');
 const workers = require('./evaluator-workers');
 test('opt-in evaluator processes require an explicit bounded count and allow idle registry slices', () => {
   assert.equal(workers.selection({}), null);
-  for (const raw of ['0', '33', '64', '2x', '', 2]) assert.throws(() => workers.selection({NS_EVALUATOR_WORKERS:raw}));
+  for (const raw of ['0', '1025', '2x', '', 2]) assert.throws(() => workers.selection({NS_EVALUATOR_WORKERS:raw}));
   assert.deepEqual(workers.services(workers.selection({NS_EVALUATOR_WORKERS:'3'})), ['evaluator','evaluator-2','evaluator-3']);
-  assert.equal(workers.MAX_WORKERS, 32);
   for (const raw of ['9', '20', '32']) assert.equal(workers.selection({NS_EVALUATOR_WORKERS:raw}).workers, Number(raw));
 });
 
@@ -45,7 +44,14 @@ test('evaluator and realtime counts are selected independently; every sender get
     for (const [ordinal, name] of reals.entries()) assert.equal(overlay[name].hostname, 'realtime-' + ordinal);
   }
   assert.deepEqual(roles({}), { realtime: null, evaluator: null });
-  // Each role keeps its own bound.
-  assert.throws(() => roles({ NS_EVALUATOR_WORKERS: '9', NS_REALTIME_WORKERS: '9' }), /NS_REALTIME_WORKERS must be explicit 1..8/);
-  assert.throws(() => roles({ NS_EVALUATOR_WORKERS: '33', NS_REALTIME_WORKERS: '8' }), /NS_EVALUATOR_WORKERS must be explicit 1..32/);
+  // Each role refuses on its own count, at core's slice limit.
+  assert.throws(() => roles({ NS_EVALUATOR_WORKERS: '9', NS_REALTIME_WORKERS: '1025' }), /NS_REALTIME_WORKERS is above core's slice limit/);
+  assert.throws(() => roles({ NS_EVALUATOR_WORKERS: '1025', NS_REALTIME_WORKERS: '8' }), /NS_EVALUATOR_WORKERS must be explicit 1..1024/);
+});
+
+// Evaluator K follows the input (C5(6), 2026-12-04): any K core's slice function takes, nothing above it.
+test('evaluator K above the old bound selects; only core\'s slice limit refuses', () => {
+  const { MAX_MEMBERS } = require('../../lib/pool-membership/slice');
+  for (const k of [33, 64, MAX_MEMBERS]) assert.equal(workers.selection({NS_EVALUATOR_WORKERS:String(k)}).workers, k);
+  assert.throws(() => workers.selection({NS_EVALUATOR_WORKERS:String(MAX_MEMBERS + 1)}));
 });

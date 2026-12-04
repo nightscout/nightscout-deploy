@@ -77,7 +77,7 @@ test('PostgreSQL max_connections is the rendered connection budget, never below 
   assert.deepEqual(table.map(row => row[1]), [238, 285, 379, 567]);
 });
 
-// Evaluator K above 8 (realtime stays at its own bound of 8): 27 connections per evaluator Pod
+// Evaluator K above 8 with realtime K 8: 27 connections per evaluator Pod
 // (pool 8 + read 2 + fixed 6 + operation 8 + transient 3) on top of 351 for two api Pods and one
 // rollout surge Pod (api-rolling-update), eight
 // realtime Pods, tenant-admin, admin and the two reserves.
@@ -109,9 +109,8 @@ test('evaluator K=9,16,20,32 with realtime K=8: max_connections is the budget, w
     [20, 891, 599, '4461Mi', 5621, '2658Mi'],
     [32, 1215, 391, '3427Mi', 4319, '3306Mi'],
   ]);
-  const over = render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 33, realtime: 8 } });
-  assert.notEqual(over.status, 0);
-  assert.match(over.error, /slices.evaluator must be an integer 1..32/);
+  // K above the old bound of 32 renders (C5(6), 2026-12-04: K follows the inputs; check/k-follows-render.test.js).
+  assert.equal(render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 33, realtime: 8 } }).status, 0);
 });
 
 test('PostgreSQL has a memory-backed /dev/shm of 1 GiB and its memory request includes it', () => {
@@ -161,7 +160,7 @@ test('an explicit max_connections below the budget refuses to render (red contro
 });
 
 test('PostgreSQL sizing requires an integer and leaves room for ordinary connections', () => {
-  for (const max of [43, 10001, 140.5, '240', false]) {
+  for (const max of [43, 262144, 140.5, '240', false]) {
     const r = render({ postgresMaxConnections: max });
     assert.notEqual(r.status, 0);
     assert.match(r.error, /postgresMaxConnections/);
@@ -286,14 +285,8 @@ test('evaluator V8 heap ceiling: 10k tenants at K=20 (realtime K=8) renders its 
   assert.equal(evaluator.resources.requests.memory, '4461Mi', 'ceil(1483 + 4.97 x 599)');
   assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=5621', 'deploy/multitenant/entrypoint.js', 'evaluator']);
   assert.equal(evaluator.resources.limits, undefined, 'requests only, no limit');
-  // Red control for the raised bounds: evaluator K=33 and realtime K=43 are refused (C5(6): evaluator 1..32, realtime 1..42).
-  const over = render({ tenantCount: 10000, slices: { evaluator: 33, realtime: 8 } });
-  assert.notEqual(over.status, 0);
-  assert.match(over.error, /slices.evaluator must be an integer 1..32/);
-  const realtime = render({ tenantCount: 10000, slices: { evaluator: 20, realtime: 43 } });
-  assert.notEqual(realtime.status, 0);
-  assert.match(realtime.error, /slices.realtime must be an integer 1..42/);
-  assert.equal(render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 20, realtime: 42 } }).status, 0, 'realtime K=42 renders');
+  // K follows the inputs (C5(6), 2026-12-04): realtime K 42 and 43 render; core's slice limit is check/k-follows-render.test.js.
+  for (const rk of [42, 43]) assert.equal(render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 20, realtime: rk } }).status, 0, 'realtime K=' + rk + ' renders');
   // The memory plan alone (connection-budget.libsonnet) agrees with the render.
   const plan = evalPlan({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 20, realtime: 8 } });
   assert.equal(plan.residentMax, 599);

@@ -5,8 +5,11 @@ const serviceOf = ordinal => ordinal === 0 ? 'realtime' : 'realtime-' + (ordinal
 function selection(source = process.env) {
   if (source.NS_REALTIME_SHARDS !== undefined) throw new TypeError('NS_REALTIME_SHARDS has retired; ownership uses the worker count');
   if (source.NS_REALTIME_WORKERS === undefined) return null;
-  if (typeof source.NS_REALTIME_WORKERS !== 'string' || !/^[1-8]$/.test(source.NS_REALTIME_WORKERS)) throw new TypeError('NS_REALTIME_WORKERS must be explicit 1..8');
-  return {workers: Number(source.NS_REALTIME_WORKERS)};
+  // Realtime K follows the input (C5(6), 2026-12-04): any K core's slice function takes (static-ownership.js plan()).
+  const raw = source.NS_REALTIME_WORKERS;
+  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) throw new TypeError('NS_REALTIME_WORKERS must be an explicit positive integer');
+  try { staticOwnership().plan(Number(raw), 1); } catch { throw new TypeError('NS_REALTIME_WORKERS is above core\'s slice limit'); }
+  return {workers: Number(raw)};
 }
 function initial(selected) { return selected ? staticOwnership().plan(selected.workers, 1) : null; }
 function compose(selected, composeFile) {

@@ -188,8 +188,8 @@
   // The merged inputs, with evaluator K resolved from the tenant roster (C5(3), C5(6)): when
   // evaluatorTenantsPerSlice (served tenants per evaluator slice) is set and slices.evaluator is not
   // authored, slices.evaluator = ceil(tenantCount / evaluatorTenantsPerSlice). An authored
-  // slices.evaluator is the operator override. Neither set: K = 1 (the default). A derived K above 32
-  // refuses the render; raise the target or author slices.evaluator. K changes only by a planned
+  // slices.evaluator is the operator override. Neither set: K = 1 (the default). A derived K above core's
+  // slice limit (components.libsonnet sliceLimit) refuses the render; raise the target. K changes only by a planned
   // restart (C5(3)): a roster change that moves the derived K is a K change.
   // A postgresSizing tier that carries `slices` (1k, 3k, 5k and 10k, rulings 2026-12-02/03/04, sized for Xeon 8168 on
   // g-8vcpu-32gb application nodes) supplies each role's K when neither an authored slices value nor
@@ -205,9 +205,10 @@
     assert target == null || (std.isNumber(target) && target == std.floor(target) && target >= 1) :
       'evaluatorTenantsPerSlice must be null or a positive integer';
     local derived = if target == null then null else std.max(1, std.ceil(c.tenantCount / target));
-    assert derived == null || authored || derived <= 32 :
+    local limit = (import 'components.libsonnet').sliceLimit;
+    assert derived == null || authored || derived <= limit :
       'evaluatorTenantsPerSlice ' + target + ' at tenantCount ' + c.tenantCount + ' derives evaluator K ' + derived +
-      ', above 32: the target must be at least ' + std.ceil(c.tenantCount / 32) + ', or author slices.evaluator';
+      ", above core's slice limit " + limit + ': the target must be at least ' + std.ceil(c.tenantCount / limit);
     c + { slices+: {
       evaluator: if authored then c.slices.evaluator else if derived != null then derived else std.get(tierSlices, 'evaluator', c.slices.evaluator),
       realtime: if authoredRealtime then c.slices.realtime else std.get(tierSlices, 'realtime', c.slices.realtime),
@@ -251,8 +252,10 @@
            'provisionDeadlineSeconds ' + provisionDeadline + ' is below the ' + provisionRequired + ' s the provision Job needs (migration statement timeout ' +
            migrationTimeout + ' ms x ' + m.longStatements + ' + other steps ' + m.otherStepsSeconds + ' s)',
     assert std.isNumber(maxConnections) && maxConnections == std.floor(maxConnections) &&
-           maxConnections > clinicalReserved + superuserReserved && maxConnections <= 10000 :
-           'postgresMaxConnections must be an integer from 44 to 10000, leaving at least one ordinary connection',
+           maxConnections > clinicalReserved + superuserReserved && maxConnections <= 262143 :
+           // 262143 is PostgreSQL's MAX_BACKENDS (2^18 - 1), the limit the server itself enforces; no fixed cap of our own
+           // (C5(6), 2026-12-04: the budget follows K).
+           'postgresMaxConnections must be an integer from 44 to 262143 (PostgreSQL MAX_BACKENDS), leaving at least one ordinary connection',
     assert std.isString(c.sourceCommit) && std.length(c.sourceCommit) == 40 && std.length([x for x in std.stringChars(c.sourceCommit) if !std.member(std.stringChars('0123456789abcdef'),x)]) == 0 : 'sourceCommit must be the full 40-hex commit',
     assert std.isString(c.images.app) && std.length(std.split(c.images.app, '@')) == 2 && std.startsWith(std.split(c.images.app, '@')[1], 'sha256:') && std.length(std.split(c.images.app, '@')[1]) == 71 : 'images.app requires an immutable manifest digest',
     assert std.isString(c.images.postgres) && std.length(std.split(c.images.postgres, '@')) == 2 && std.startsWith(std.split(c.images.postgres, '@')[1], 'sha256:') && std.length(std.split(c.images.postgres, '@')[1]) == 71 : 'images.postgres requires an explicit maintained PostgreSQL image digest',

@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const workers=require('./realtime-workers');
 test('static realtime shape uses exactly K ordinals and refuses retired independent shard counts',()=>{
   assert.equal(workers.selection({}),null);
-  for(const raw of ['0','9','2x','',2])assert.throws(()=>workers.selection({NS_REALTIME_WORKERS:raw}));
+  for(const raw of ['0','1025','2x','',2])assert.throws(()=>workers.selection({NS_REALTIME_WORKERS:raw}));
   assert.throws(()=>workers.selection({NS_REALTIME_WORKERS:'2',NS_REALTIME_SHARDS:'16'}),/retired/);
   const shape=workers.initial(workers.selection({NS_REALTIME_WORKERS:'3'}));
   assert.equal(shape.rule,'sha256-range-v1');
@@ -40,4 +40,11 @@ test('socket-edge routes each slice to exactly the one container that owns it (L
     const answering=workers.services({workers:k}).filter(service=>service!=='socket-edge'&&names(service).has(host));
     assert.deepEqual(answering,[shape.realtime[index].service],'upstream '+index+' ('+host+') must resolve to slice '+index+' only');
   }
+});
+
+// Realtime K follows the input (C5(6), 2026-12-04): any K core's slice function takes, nothing above it.
+test('realtime K above the old bound selects; only core\'s slice limit refuses',()=>{
+  const {MAX_MEMBERS}=require('../../lib/pool-membership/slice');
+  for(const k of [9,64,MAX_MEMBERS])assert.equal(workers.selection({NS_REALTIME_WORKERS:String(k)}).workers,k);
+  assert.throws(()=>workers.selection({NS_REALTIME_WORKERS:String(MAX_MEMBERS+1)}));
 });

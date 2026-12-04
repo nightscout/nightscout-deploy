@@ -2,19 +2,20 @@
 
 // Prospective Compose planner. Serving-role admission and producer bindings are
 // supplied by the selected application revision before this plan can be used.
-const { bucket, RULE } = require('../../lib/pool-membership/slice');
+const { bucket, shape, RULE } = require('../../lib/pool-membership/slice');
 const replicas = require('./replicas');
 const MAP = 'NS_REALTIME_STATIC_ROUTE_MAP';
 const PROFILE = 'static-ownership-plan';
-// Realtime K is 1..42 (C5(6); ruling 2026-12-02 raised it from 8, amended 2026-12-04 to 42 for the 5k -> 10k
-// ladder). The Compose selection (realtime-workers.js) keeps its own workstation bound of 8.
-const MAX_WORKERS = 42;
-// The Kubernetes route map (upstreams realtime-k<K>-<i>.realtime-peers.<namespace>.svc) at K 42 under a
-// 63-character namespace is 4,883 bytes.
-const MAX_MAP_BYTES = 5120;
+// Realtime K follows the input (C5(6), 2026-12-04): any K core's slice function takes (slice.js shape(),
+// MAX_MEMBERS), with no bound of its own. The map's size follows K; the kernel bounds one environment string
+// (MAX_ARG_STRLEN, 128 KiB), and the Kubernetes binding's map at core's limit under a 63-character namespace
+// stays inside it (bindings/kubernetes/check/k-follows-render.test.js).
+function within(value) {
+  try { shape(value, 0); return true; } catch { return false; }
+}
 
 function count(value) {
-  if (!Number.isSafeInteger(value) || value < 1 || value > MAX_WORKERS) throw new TypeError('STATIC_OWNERSHIP_COUNT');
+  if (!within(value)) throw new TypeError('STATIC_OWNERSHIP_COUNT');
   return value;
 }
 
@@ -66,8 +67,7 @@ function compile(value, expectedCount) {
 function load(source) {
   const raw = source[MAP];
   const k = source.NS_REALTIME_STATIC_COUNT;
-  if (typeof raw !== 'string' || Buffer.byteLength(raw) > MAX_MAP_BYTES ||
-      typeof k !== 'string' || !/^[1-9][0-9]?$/.test(k) || Number(k) > MAX_WORKERS) throw new TypeError('STATIC_REALTIME_ROUTE_MAP');
+  if (typeof raw !== 'string' || typeof k !== 'string' || !/^[1-9][0-9]*$/.test(k) || !within(Number(k))) throw new TypeError('STATIC_REALTIME_ROUTE_MAP');
   // Upstreams are the owners in ordinal order: Compose service names, or Kubernetes Pod DNS names.
   return compile(JSON.parse(raw), Number(source.NS_REALTIME_STATIC_COUNT));
 }
