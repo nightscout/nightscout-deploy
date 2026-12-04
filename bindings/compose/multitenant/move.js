@@ -14,7 +14,7 @@
 //   NS_MOVE_ADMIN_URL=http://admin:<port> node deploy/multitenant/move.js <cohort.json> [--no-load]
 // cohort.json: { "cohort": "<label>", "tenants": [{ "tenant": "<uuid>", "hostname": "...",
 //   "legacyUpstream": "https://...", "source"?: "...", "activity"?: "active|paused|suspended" }] }
-const fs = require('node:fs');
+const fs = require('node:fs'), http = require('node:http'), https = require('node:https');
 const fail = (code, detail) => Object.assign(new Error(code + (detail ? ': ' + detail : '')), { code, ...(detail ? { detail } : {}) });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const COHORT = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -49,15 +49,33 @@ async function move (plan, { post, load = true, log = () => {} }) {
   return { state: 'loaded', tenants: tenants.length };
 }
 
+// One JSON POST over node:http/node:https (as core's admin-transport.js), not the global fetch: fetch's undici
+// headersTimeout (300 s) ended the cohort load, which answers only when every tenant has loaded. One timer of
+// timeoutMs covers the whole request; on expiry the request is destroyed and the call fails MOVE_ADMIN_TIMEOUT.
+// A transport error keeps its own code (ECONNRESET, ECONNREFUSED, ...).
 function httpPost (adminUrl, timeoutMs = 3600000) {
   const base = new URL(adminUrl);
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.pathname !== '/' || base.search || base.hash) throw fail('MOVE_ADMIN_URL_INVALID');
-  return async (path, body) => {
-    const res = await fetch(new URL(path, base), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-      redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
-    let parsed = null; try { parsed = await res.json(); } catch { parsed = null; }
-    return { status: res.status, body: parsed };
-  };
+  const client = base.protocol === 'https:' ? https : http;
+  return (path, body) => new Promise((resolve, reject) => {
+    const bytes = Buffer.from(JSON.stringify(body));
+    let settled = false, timer = null;
+    const settle = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); fn(value); };
+    const transport = error => settle(reject, fail(error.code || 'MOVE_ADMIN_TRANSPORT', error.message));
+    const req = client.request(new URL(path, base), { method: 'POST', agent: false,
+      headers: { 'content-type': 'application/json', 'content-length': bytes.length } }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('error', transport);
+      res.on('end', () => {
+        let parsed = null; try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { parsed = null; }
+        settle(resolve, { status: res.statusCode, body: parsed });
+      });
+    });
+    timer = setTimeout(() => { settle(reject, fail('MOVE_ADMIN_TIMEOUT', path)); req.destroy(); }, timeoutMs);
+    req.on('error', transport);
+    req.end(bytes);
+  });
 }
 
 if (require.main === module) {
