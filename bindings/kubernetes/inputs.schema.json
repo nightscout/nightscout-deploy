@@ -371,7 +371,7 @@
         "realtime": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 32,
+          "maximum": 42,
           "description": "Realtime K: StatefulSet replicas and NS_SLICE_COUNT."
         },
         "evaluator": {

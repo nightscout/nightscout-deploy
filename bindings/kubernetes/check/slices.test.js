@@ -109,7 +109,7 @@ test('socket-edge replicas follow realtime K up to 16, or the stated socketEdge.
     assert.equal(r.value.ui.deployment.spec.replicas, 1, 'ui keeps one replica');
   }
   // Above 16 the default stops at 16 (the stated count's limit), so a tier K above 16 renders.
-  for (const k of [17, 32]) {
+  for (const k of [17, 32, 42]) {
     const r = render({ slices: { realtime: k } });
     assert.equal(r.status, 0, r.error);
     assert.equal(r.value.socketEdge.deployment.spec.replicas, 16, 'K=' + k);

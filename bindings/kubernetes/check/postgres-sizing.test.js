@@ -159,11 +159,11 @@ test('/dev/shm follows maintenance_work_mem (any PostgreSQL unit) times the main
 
 // Rulings 2026-12-02 (alignment 6af8c1b3e0 item 3; 82ea55e93f; d8f296a7a4, at least 2 slices per slice role) and the
 // ready-bound rule (maintainer 2026-12-03: 20 s + busiest slice x 0.225 s within 90 s on 8168): 1k evaluator K 2,
-// realtime K 5; 3k 6 / 13; 5k 9 / 21, on g-8vcpu-32gb application nodes. An authored slices value or
-// evaluatorTenantsPerSlice wins; 10k carries none (its rule K, 42, is above the 1..32 bound).
-test('tier K defaults and per-slice requests: 1k 2/5, 3k 6/13, 5k 9/21; authored slices and evaluatorTenantsPerSlice win; 10k stays K 1', () => {
+// realtime K 5; 3k 6 / 13; 5k 9 / 21; 10k 17 / 42 (ladder ruling 2026-12-04: realtime bound 1..42), on g-8vcpu-32gb
+// application nodes. An authored slices value or evaluatorTenantsPerSlice wins.
+test('tier K defaults and per-slice requests: 1k 2/5, 3k 6/13, 5k 9/21, 10k 17/42; authored slices and evaluatorTenantsPerSlice win', () => {
   const env = (spec, role, name) => spec.containers.find(c => c.name === role).env.find(row => row.name === name);
-  for (const [name, tenantCount, ek, rk, rtCpu, rtMem, evCpu] of [['1k', 1000, 2, 5, '210m', '1800Mi', '520m'], ['3k', 3000, 6, 13, '245m', '2000Mi', '520m'], ['5k', 5000, 9, 21, '250m', '2100Mi', '580m']]) {
+  for (const [name, tenantCount, ek, rk, rtCpu, rtMem, evCpu] of [['1k', 1000, 2, 5, '210m', '1800Mi', '520m'], ['3k', 3000, 6, 13, '245m', '2000Mi', '520m'], ['5k', 5000, 9, 21, '250m', '2100Mi', '580m'], ['10k', 10000, 17, 42, '250m', '2100Mi', '615m']]) {
     const r = render({ postgresSizing: name, tenantCount, storage: { mode: 'dynamic' }, profile: 'standard' });
     assert.equal(r.status, 0, r.error);
     assert.deepEqual(r.value.inventoryOut.slices, { evaluator: ek, realtime: rk }, name);
@@ -195,11 +195,5 @@ test('tier K defaults and per-slice requests: 1k 2/5, 3k 6/13, 5k 9/21; authored
     const target = render({ postgresSizing: name, tenantCount, evaluatorTenantsPerSlice: tenantCount });
     assert.equal(target.status, 0, target.error);
     assert.deepEqual(target.value.inventoryOut.slices, { evaluator: 1, realtime: rk });
-  }
-  for (const name of ['10k']) {
-    const r = render({ postgresSizing: name, storage: { mode: 'dynamic' }, profile: 'standard' });
-    assert.equal(r.status, 0, r.error);
-    assert.deepEqual(r.value.inventoryOut.slices, { evaluator: 1, realtime: 1 }, name);
-    assert.equal(r.value.components.realtime.statefulset.spec.template.spec.containers.find(c => c.name === 'realtime').resources.requests.memory, '81Mi', name + ' keeps the typical request');
   }
 });

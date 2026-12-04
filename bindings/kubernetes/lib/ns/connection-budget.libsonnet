@@ -158,10 +158,13 @@
     // ceiling and a waiting new set of 3 per Pod, up to 3 x ceiling above the ceiling steady budget.
     local tierSlices = if std.isString(tierName) && std.objectHas(tiersAll, tierName) then std.get(tiersAll[tierName], 'slices', {}) else {};
     local tiered = std.objectHas(tierSlices, 'evaluator') && std.objectHas(tierSlices, 'realtime');
-    // At most 32, the largest K the binding renders (C5(6)): a 5k tier's realtime K 21 gets a ceiling of 32, not 42.
-    local capK(x) = std.min(32, x);
-    local ceiling = if tiered then { evaluator: capK(d.kChangeCeilingFactor * tierSlices.evaluator), realtime: capK(d.kChangeCeilingFactor * tierSlices.realtime) }
-                    else { evaluator: capK(d.kChangeCeilingFactor * ke), realtime: capK(d.kChangeCeilingFactor * kr) };
+    // At most the largest K the binding renders per role (C5(6)): evaluator 32, realtime 42. The 5k tier's realtime
+    // K 21 gets a ceiling of 42, the 10k tier's K (the 5k -> 10k doubling inside one max_connections); 10k's own
+    // realtime ceiling is its K, 42.
+    local maxK = { evaluator: 32, realtime: 42 };
+    local capK(role, x) = std.min(maxK[role], x);
+    local ceiling = if tiered then { evaluator: capK('evaluator', d.kChangeCeilingFactor * tierSlices.evaluator), realtime: capK('realtime', d.kChangeCeilingFactor * tierSlices.realtime) }
+                    else { evaluator: capK('evaluator', d.kChangeCeilingFactor * ke), realtime: capK('realtime', d.kChangeCeilingFactor * kr) };
     local reference = if tiered then budgetAt(podsAt(ceiling.evaluator, ceiling.realtime)) else steady;
     local pools = steady.pools, transient = steady.transient, budget = steady.budget;
     local explicit = std.get(c, 'postgresMaxConnections', null);
