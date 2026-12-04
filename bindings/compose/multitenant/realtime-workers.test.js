@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const workers=require('./realtime-workers');
 test('static realtime shape uses exactly K ordinals and refuses retired independent shard counts',()=>{
   assert.equal(workers.selection({}),null);
-  for(const raw of ['0','9','2x','',2])assert.throws(()=>workers.selection({NS_REALTIME_WORKERS:raw}));
+  for(const raw of ['0','1025','2x','',2])assert.throws(()=>workers.selection({NS_REALTIME_WORKERS:raw}));
   assert.throws(()=>workers.selection({NS_REALTIME_WORKERS:'2',NS_REALTIME_SHARDS:'16'}),/retired/);
   const shape=workers.initial(workers.selection({NS_REALTIME_WORKERS:'3'}));
   assert.equal(shape.rule,'sha256-range-v1');

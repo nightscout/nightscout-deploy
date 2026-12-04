@@ -38,13 +38,13 @@ test('rendered map routes canonical IDs with the exact core slice and rejects th
   verify(staticOwnership);
   assert.throws(() => verify(broken.exports), /EDGE_CORE_BUCKET_PARITY/);
   verify(staticOwnership);
-  // Realtime K is 1..42 (C5(6)): the socket-edge loads the Kubernetes map at K 42 under the longest namespace
-  // (realtime-k42-<i>, the binding's Pod names) and refuses K 43.
+  // The socket-edge loads the Kubernetes map (realtime-k<K>-<i>, the binding's Pod names) under the longest namespace and
+  // refuses a malformed count or one that disagrees with the map (K above core's slice limit: the next test).
   const longest = { version: 1, rule: RULE, count: 42, upstreams: Array.from({ length: 42 }, (_, i) => 'http://realtime-k42-' + i + '.realtime-peers.' + 'n'.repeat(63) + '.svc:19003/') };
   assert.equal(staticOwnership.load({ [staticOwnership.MAP]: JSON.stringify(longest), NS_REALTIME_STATIC_COUNT: '42' }).route(tenant(0)).consumerOrigin, longest.upstreams[bucket(tenant(0), 42)]);
   for (const count of ['0', '43', '09', '9x', ''])
     assert.throws(() => staticOwnership.load({ [staticOwnership.MAP]: JSON.stringify(longest), NS_REALTIME_STATIC_COUNT: count }), /STATIC_REALTIME_ROUTE_MAP/);
-  assert.throws(() => staticOwnership.plan(43, 1), /STATIC_OWNERSHIP_COUNT/);
+  assert.throws(() => staticOwnership.plan(0, 1), /STATIC_OWNERSHIP_COUNT/);
   const good = staticOwnership.plan(2, 1).routes;
   assert.throws(() => staticOwnership.compile(good, 1), /STATIC_REALTIME_ROUTE_MAP/);
   const routes = staticOwnership.compile(good, 2);

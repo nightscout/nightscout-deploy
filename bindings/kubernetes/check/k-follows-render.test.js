@@ -77,14 +77,10 @@ test('K above core\'s slice limit refuses at render, naming the limit; at the li
   }
   // The longest namespace (63) at K = the slice limit: the route map and the peer list are the K-sized values.
   const namespace = 'n'.repeat(63);
-  const r = render({ namespace, slices: { evaluator: 2, realtime: SLICE_LIMIT }, postgresMaxConnections: null });
-  if (r.status !== 0 && /max_connections|connection budget/.test(r.error)) {
-    // The budget is a separate derived bound; give it room so this check reads only the environment.
-    const big = render({ namespace, slices: { evaluator: 2, realtime: SLICE_LIMIT }, postgresMaxConnections: 10000 });
-    assert.equal(big.status, 0, big.error);
-    return check(big);
-  }
+  // max_connections follows the budget at this K (no fixed 10000 cap; PostgreSQL's MAX_BACKENDS is the bound).
+  const r = render({ namespace, slices: { evaluator: 2, realtime: SLICE_LIMIT } });
   assert.equal(r.status, 0, r.error);
+  assert.ok(r.inventory.connectionBudget.maxConnections > 10000, 'the budget at K ' + SLICE_LIMIT + ' is above the old 10000 cap');
   check(r);
   function check (rendered) {
     let largest = 0;

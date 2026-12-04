@@ -14,6 +14,11 @@
 // evaluator i is evaluator-k<K>-<i>.evaluator; at K=1 `evaluator` resolves to the one Pod.
 {
   ports:: { api: 19001, evaluator: 19002, realtime: 19003, 'tenant-admin': 19004 },
+  // Evaluator and realtime K follow the inputs (C5(6), 2026-12-04); the one upper bound is core's slice limit
+  // (lib/pool-membership/slice.js MAX_MEMBERS: an owner marker packs the rule id x 1024 + K into one oid), above which
+  // every sliced Pod refuses to boot. At this K under a 63-character namespace the K-sized environment values (the
+  // route map, the realtime peer list) stay inside Linux's 128 KiB per-string limit (check/k-follows-render.test.js).
+  sliceLimit:: 1024,
   // The routing proxy that sends a tenant's realtime connections to its owning Pod
   // (compose static-ownership.js, conformance-tested against core slice.js). Realtime K>1 only.
   socketEdgePort:: 1343,
@@ -42,10 +47,8 @@
     // binding. The evaluator and realtime heap ceilings are node flags in their commands (connection-budget.libsonnet).
     local refusedEnv = ['NODE_OPTIONS', 'NODE_PATH', 'PATH', 'LD_PRELOAD', 'NS_ENV_FILE'];
     assert std.length([r for r in std.objectFields(c.roleEnv) if std.length([y for y in c.roleEnv[r] if std.member(refusedEnv, y.name)]) > 0]) == 0 : 'roleEnv may not set NODE_OPTIONS, NODE_PATH, PATH, LD_PRELOAD or NS_ENV_FILE';
-    assert std.isNumber(e) && e == std.floor(e) && e >= 1 && e <= 32 : 'slices.evaluator must be an integer 1..32';
-    // Realtime K is 1..42 (C5(6) as amended 2026-12-04 for the 5k -> 10k ladder: the ready-bound rule gives 10k K 42);
-    // evaluator K stays 1..32.
-    assert std.isNumber(k) && k == std.floor(k) && k >= 1 && k <= 42 : 'slices.realtime must be an integer 1..42';
+    assert std.isNumber(e) && e == std.floor(e) && e >= 1 && e <= $.sliceLimit : 'slices.evaluator must be an integer 1..' + $.sliceLimit + " (core's slice limit)";
+    assert std.isNumber(k) && k == std.floor(k) && k >= 1 && k <= $.sliceLimit : 'slices.realtime must be an integer 1..' + $.sliceLimit + " (core's slice limit)";
     local label(role) = { 'app.kubernetes.io/name': 'nightscout', 'app.kubernetes.io/part-of': 'nightscout-multitenant', 'app.kubernetes.io/component': role };
     local meta(name, role) = { name: name, namespace: c.namespace, labels: label(role) };
     // A K change is one apply that creates the new set and prunes the old (maintainer ruling 2026-12-02,

@@ -57,13 +57,14 @@ evaluator receives `NS_REALTIME_SLICE_PEERS` in ordinal order. At K=1 none of th
 socket-edge runs min(K, 16) replicas unless `socketEdge.replicas` states a count (1 to 16); every replica
 routes all K slices by the same static map and holds no session state.
 The socket-edge runs the application image's `deploy/multitenant/socket-edge.js` (`static-ownership.js` loads its
-route map). Images built before that loader accepted K 1 to 32 refuse a K above 8 when the socket-edge starts, and images
-built before it accepted K 1 to 42 refuse a K above 32, so a realtime K above 32 needs an application image built from a
-deploy commit that includes the 1..42 loader.
+route map). The loader takes any K core's slice function takes (`lib/pool-membership/slice.js`, at most 1024) and has no map
+size limit of its own. Images built from a deploy commit before the slice-count removal (2026-12-04) refuse a realtime K above
+their fixed bound (8, 32 or 42) when the socket-edge starts, so a K above the image's old bound needs an image built from a
+deploy commit that includes the removal.
 
 ## Evaluator K
 
-`slices.evaluator` (default 1, at most 32) sets the evaluator StatefulSet's `replicas` and its
+`slices.evaluator` (default 1, at most core's slice limit, 1024) sets the evaluator StatefulSet's `replicas` and its
 one environment value `NS_EVALUATOR_SLICES` (decision `statefulset-ordinal-scaling`). The
 StatefulSet is named for its K, `evaluator-k<K>`, and governed by the headless `evaluator` Service on 19002, so
 Pod `evaluator-k<K>-<i>` is `evaluator-k<K>-<i>.evaluator`. At K=1 the one Pod is the unsliced evaluator.
@@ -76,9 +77,9 @@ giving each evaluator service `hostname: evaluator-<i>` and the alias `evaluator
 **K from the roster (C5(3)).** `evaluatorTenantsPerSlice` is the planned number of served tenants
 per evaluator slice. When it is set and `slices.evaluator` is not authored, the binding derives
 `slices.evaluator = ceil(tenantCount / evaluatorTenantsPerSlice)`; an authored `slices.evaluator` is the
-operator override and wins. With neither, K is 1. Evaluator K is 1 to 32 (C5(6)): a derived K above 32
-refuses the render and names the smallest target that fits (`ceil(tenantCount / 32)`, 313 at 10,000
-tenants). The target comes from the capacity runs (the evaluator stage's level, C5(3) and C5(7)); the
+operator override and wins. With neither, K is 1. K follows the inputs (C5(6)); the binding refuses only a K above core's
+slice limit (1024, `lib/pool-membership/slice.js` MAX_MEMBERS), and a derived K above it names the smallest target that
+fits (`ceil(tenantCount / 1024)`). The target comes from the capacity runs (the evaluator stage's level, C5(3) and C5(7)); the
 binding has no default for it. A roster change that moves the derived K is a K change: see "Changing K" below. The render inventory reports the resolved `slices`.
 
 **K per tier** (maintainer rulings 2026-12-02, alignment execution log `6af8c1b3e0` item 3, `82ea55e93f` and

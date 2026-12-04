@@ -158,18 +158,15 @@
     // ceiling and a waiting new set of 3 per Pod, up to 3 x ceiling above the ceiling steady budget.
     local tierSlices = if std.isString(tierName) && std.objectHas(tiersAll, tierName) then std.get(tiersAll[tierName], 'slices', {}) else {};
     local tiered = std.objectHas(tierSlices, 'evaluator') && std.objectHas(tierSlices, 'realtime');
-    // At most the largest K the binding renders per role (C5(6)): evaluator 32, realtime 42. The 5k tier's realtime
-    // K 21 gets a ceiling of 42, the 10k tier's K (the 5k -> 10k doubling inside one max_connections); 10k's own
-    // realtime ceiling is its K, 42.
-    local maxK = { evaluator: 32, realtime: 42 };
-    local capK(role, x) = std.min(maxK[role], x);
-    local ceiling = if tiered then { evaluator: capK('evaluator', d.kChangeCeilingFactor * tierSlices.evaluator), realtime: capK('realtime', d.kChangeCeilingFactor * tierSlices.realtime) }
-                    else { evaluator: capK('evaluator', d.kChangeCeilingFactor * ke), realtime: capK('realtime', d.kChangeCeilingFactor * kr) };
+    // No per-role cap (C5(6), 2026-12-04: K follows the inputs): the 5k tier's realtime K 21 gets 42, the 10k tier's
+    // K (the 5k -> 10k doubling inside one max_connections), and 10k's own ceiling is 2 x its K.
+    local ceiling = if tiered then { evaluator: d.kChangeCeilingFactor * tierSlices.evaluator, realtime: d.kChangeCeilingFactor * tierSlices.realtime }
+                    else { evaluator: d.kChangeCeilingFactor * ke, realtime: d.kChangeCeilingFactor * kr };
     local reference = if tiered then budgetAt(podsAt(ceiling.evaluator, ceiling.realtime)) else steady;
     local pools = steady.pools, transient = steady.transient, budget = steady.budget;
     local explicit = std.get(c, 'postgresMaxConnections', null);
-    assert explicit == null || (integer(explicit) && explicit >= 44 && explicit <= 10000) :
-      'postgresMaxConnections must be null or an integer from 44 to 10000';
+    assert explicit == null || (integer(explicit) && explicit >= 44 && explicit <= 262143) :
+      'postgresMaxConnections must be null or an integer from 44 to 262143 (PostgreSQL MAX_BACKENDS)';
     local maxConnections = if explicit == null then std.max(d.postgresDefault, reference.budget) else explicit;
     assert maxConnections >= budget :
       (if explicit == null then 'the ' + tierName + ' tier sizes max_connections ' + maxConnections + ' for K up to evaluator ' + ceiling.evaluator + ' and realtime ' + ceiling.realtime + ' (' + d.kChangeCeilingFactor + ' x the tier K); this render needs ' + budget + '; set postgresMaxConnections (a PostgreSQL restart) or lower K'

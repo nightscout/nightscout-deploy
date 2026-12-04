@@ -8,7 +8,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const base = __dirname;
-// Evaluator K (1..32) and realtime K (1..8) are selected independently, as in the Kubernetes
+// Evaluator K and realtime K (each up to core's slice limit) are selected independently, as in the Kubernetes
 // binding (slices.evaluator, slices.realtime). Each role reads only its own count.
 function roles (source = process.env) {
   const selectedRealtime = require('./realtime-workers').selection(source), selectedEvaluator = require('./evaluator-workers').selection(source);

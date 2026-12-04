@@ -159,7 +159,7 @@ test('/dev/shm follows maintenance_work_mem (any PostgreSQL unit) times the main
 
 // Rulings 2026-12-02 (alignment 6af8c1b3e0 item 3; 82ea55e93f; d8f296a7a4, at least 2 slices per slice role) and the
 // ready-bound rule (maintainer 2026-12-03: 20 s + busiest slice x 0.225 s within 90 s on 8168): 1k evaluator K 2,
-// realtime K 5; 3k 6 / 13; 5k 9 / 21; 10k 17 / 42 (ladder ruling 2026-12-04: realtime bound 1..42), on g-8vcpu-32gb
+// realtime K 5; 3k 6 / 13; 5k 9 / 21; 10k 17 / 42 (ladder ruling 2026-12-04), on g-8vcpu-32gb
 // application nodes. An authored slices value or evaluatorTenantsPerSlice wins.
 test('tier K defaults and per-slice requests: 1k 2/5, 3k 6/13, 5k 9/21, 10k 17/42; authored slices and evaluatorTenantsPerSlice win', () => {
   const env = (spec, role, name) => spec.containers.find(c => c.name === role).env.find(row => row.name === name);

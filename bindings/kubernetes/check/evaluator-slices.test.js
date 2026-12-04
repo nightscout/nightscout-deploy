@@ -42,15 +42,11 @@ test('evaluator K=1: one Pod, entrypoint run directly, headless intake, explicit
   assert.deepEqual(failed, []);
 });
 
-test('evaluator K bound: the render assert and the input schema agree with the image roster bound', () => {
-  const { MAX_WORKERS } = require(path.join(composeDir, 'evaluator-workers'));
-  const schema = JSON.parse(fs.readFileSync(path.join(root, 'inputs.schema.json'), 'utf8'));
-  const find = (node, trail = []) => node && typeof node === 'object' ? (trail.slice(-2).join('/') === 'slices/properties' && node.evaluator ? node.evaluator : Object.entries(node).map(([k, v]) => find(v, [...trail, k])).find(Boolean)) : undefined;
-  assert.deepEqual([find(schema).minimum, find(schema).maximum], [1, MAX_WORKERS], 'inputs.schema.json slices.evaluator');
-  assert.equal(render({ slices: { evaluator: MAX_WORKERS } }).status, 0, 'K = MAX_WORKERS renders');
-  for (const k of [0, MAX_WORKERS + 1, 1.5]) {
+// The evaluator K bound is core's slice limit (check/k-follows-render.test.js); malformed K still refuses.
+test('evaluator K: zero and fractional K refuse', () => {
+  for (const k of [0, 1.5]) {
     const r = render({ slices: { evaluator: k } });
-    assert.notEqual(r.status, 0); assert.match(r.error, new RegExp('slices.evaluator must be an integer 1..' + MAX_WORKERS));
+    assert.notEqual(r.status, 0); assert.match(r.error, /slices.evaluator must be an integer 1..1024/);
   }
 });
 
@@ -147,7 +143,7 @@ test('realtime heap ceiling: the V8 default floor at tier sizes, the rule above 
   assert.match(failing(r.value), /realtime V8 heap ceiling \(4288 MiB\) must be at or above V8's default and its memory request \(5Gi\)/);
 });
 
-test('evaluator K from the roster: ceil(tenantCount / evaluatorTenantsPerSlice), an authored slices.evaluator overrides it, K above 32 refuses', () => {
+test('evaluator K from the roster: ceil(tenantCount / evaluatorTenantsPerSlice), an authored slices.evaluator overrides it, K above the slice limit refuses', () => {
   const k = overrides => { const r = render(overrides); assert.equal(r.status, 0, r.error); return [r.inventory.slices.evaluator, r.value.components.evaluator.statefulset.spec.replicas, env(evaluatorOf(r.value), 'NS_EVALUATOR_SLICES').value, r.inventory.connectionBudget.evaluator.ownedPerSlice]; };
   // C5(3): the target is served tenants per slice; the slice count follows the roster.
   assert.deepEqual(k({ tenantCount: 3000, evaluatorTenantsPerSlice: 250 }), [12, 12, '12', 250]);
@@ -159,11 +155,11 @@ test('evaluator K from the roster: ceil(tenantCount / evaluatorTenantsPerSlice),
   assert.deepEqual(k({ tenantCount: 10000, evaluatorTenantsPerSlice: 200, slices: { evaluator: 32 } }), [32, 32, '32', 313]);
   // Neither set: K = 1, as before.
   assert.deepEqual(k({ tenantCount: 3000 }), [1, 1, '1', 3000]);
-  // C5(6): evaluator K is 1..32; a derived K above it refuses and names the smallest target that fits.
-  const refused = render({ tenantCount: 10000, evaluatorTenantsPerSlice: 250 });
+  // C5(6), 2026-12-04: K follows the roster; only a derived K above core's slice limit refuses, naming the smallest target.
+  assert.equal(render({ tenantCount: 10000, evaluatorTenantsPerSlice: 250 }).status, 0, 'K 40 renders');
+  const refused = render({ tenantCount: 10000, evaluatorTenantsPerSlice: 9 });
   assert.notEqual(refused.status, 0);
-  assert.match(refused.error, /derives evaluator K 40, above 32: the target must be at least 313, or author slices.evaluator/);
-  assert.equal(render({ tenantCount: 10000, evaluatorTenantsPerSlice: 313 }).status, 0, '313 per slice is K = 32');
+  assert.match(refused.error, /derives evaluator K 1112, above core's slice limit 1024: the target must be at least 10/);
   for (const bad of [0, 2.5, '250']) assert.match(render({ tenantCount: 3000, evaluatorTenantsPerSlice: bad }).error, /evaluatorTenantsPerSlice must be null or a positive integer/);
   const schema = JSON.parse(fs.readFileSync(path.join(root, 'inputs.schema.json'), 'utf8'));
   assert.deepEqual([schema.properties.evaluatorTenantsPerSlice.type, schema.properties.evaluatorTenantsPerSlice.minimum], ['integer', 1]);

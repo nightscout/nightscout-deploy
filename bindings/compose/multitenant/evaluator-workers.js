@@ -4,16 +4,16 @@
 // (evaluator-<i>) and K from NS_EVALUATOR_SLICES. Evaluator i is the StatefulSet DNS name
 // evaluator-<i>.evaluator; Compose gives each service that hostname and that name as a network
 // alias, so both platforms take one path. K=1 is the unsliced single evaluator.
-// The one evaluator K bound. The Kubernetes binding's assert and input schema, its seed script and
-// the capacity harness's progress reader are checked against it (bindings/kubernetes/check).
-// Raised from 8 to 32 for the 10,000-tenant runs; core caps a slice count at 1,024
-// (lib/pool-membership/slice.js MAX_MEMBERS at 442f5c595). Realtime keeps its own bound of 8.
-const MAX_WORKERS = 32;
-
+// Evaluator K follows the input (C5(6), 2026-12-04): any K core's slice function takes
+// (lib/pool-membership/slice.js shape(), MAX_MEMBERS: an owner marker packs the rule id and K into
+// one oid), with no bound of its own. Loaded on use: this file also runs where core is not beside it.
 function selection(source = process.env) {
   const raw = source.NS_EVALUATOR_WORKERS;
   if (raw === undefined) return null;
-  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw) || Number(raw) > MAX_WORKERS) throw new TypeError('NS_EVALUATOR_WORKERS must be explicit 1..' + MAX_WORKERS);
+  const { shape, MAX_MEMBERS } = require('../../lib/pool-membership/slice');
+  const refuse = () => { throw new TypeError('NS_EVALUATOR_WORKERS must be explicit 1..' + MAX_MEMBERS); };
+  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) refuse();
+  try { shape(Number(raw), 0); } catch { refuse(); }
   return { workers: Number(raw) };
 }
 
@@ -50,4 +50,4 @@ function compose(selected, composeFile) {
   return lines.join('\n') + '\n';
 }
 
-module.exports = { MAX_WORKERS, selection, services, roster, compose };
+module.exports = { selection, services, roster, compose };
