@@ -124,19 +124,50 @@ What changes in the render when `slices.evaluator` or `slices.realtime` changes:
 - PostgreSQL keeps one Pod template across a K change inside a tier (below), and the namespace quota allows
   the old set.
 
-Procedure, run from this directory with the same inputs except the new K:
+Procedure, run from this directory with the same inputs except the new K. Between the two commands the new
+Pods start and wait unready: at owner open core retries while the old set holds the tenants, then takes them
+once the old Pods exit. `tk prune` ends the old Pods, so the new set becomes Ready. The pause is global for the
+role being changed. The order differs by role.
+
+**Evaluator K change: apply, then prune.**
 
 ```bash
-tk apply environments/<env> --dangerous-auto-approve   # creates the new set; the old set keeps serving
+tk apply environments/<env> --dangerous-auto-approve   # creates the new set; the old set keeps evaluating
 tk prune environments/<env> --dangerous-auto-approve   # deletes what the render no longer holds: the old set
 ```
 
-Between the two commands the new Pods start and wait unready: at owner open core retries while the old
-set holds the tenants, then takes them once the old Pods exit. `tk prune` ends the old Pods, so the new set
-becomes Ready. The pause is global for the role being changed. K-CHANGE-A1-DRILL measured an evaluator K change
+The old evaluator set keeps evaluating until the prune. K-CHANGE-A1-DRILL measured an evaluator K change
 (2 -> 3, 3 -> 2, 200 tenants): new Pods Ready 5.5-6.5 s after the prune and the backlog cleared within about 23 s.
-The other slice role rolls one slice at a time at apply (its peer list changes), so realtime keeps serving during an
-evaluator K change. A realtime K change also restarts the socket-edge Deployment, which drops every socket.
+The realtime set rolls one slice at a time at apply (its peer list changes), so viewers keep their sockets during
+an evaluator K change.
+
+**Realtime K change: apply, wait until every new realtime Pod is Running, then prune at once.**
+
+```bash
+tk apply environments/<env> --dangerous-auto-approve   # creates the new set and restarts socket-edge: every socket drops
+kubectl -n <namespace> get pods -l app.kubernetes.io/component=realtime,nightscout.org/slices=<new K>   # repeat until all K are Running
+tk prune environments/<env> --dangerous-auto-approve   # at once: deletes the old set
+```
+
+The old realtime set does not keep serving between the two commands. The apply restarts the socket-edge
+Deployment (Recreate) with a route map that names only the new set, so every viewer socket drops at once and
+reconnects to a new Pod. That Pod is still waiting at owner open, so socket-edge answers 503 with a
+`Retry-After` until the prune. The old set holds the slice owners but has no sockets, so the time between apply
+and prune is a viewer outage. Wait for `Running`, not for Ready: the new Pods become Ready only after the prune,
+when they take the owners, listen and prime (C5(6)). A new Pod logs `Slice owner held by another process at start`
+while it waits (`POSTGRES_OPERATIONAL_OWNER_CONFLICT` where an old Pod has the same ordinal,
+`REALTIME_MIXED_LAYOUT_REFUSED` for an ordinal the old set does not have). If a new Pod is not yet scheduled or its
+image is not yet pulled when you prune, that time is added to the outage. One writer per tenant does not depend on
+the timing, because the owner lock fences the slices. RT-KCHANGE-PRUNE measured realtime K 2 -> 3 (kind,
+20 tenants, 16 watched, n = 1 per arm):
+
+| prune after apply | first frame from the new set, after apply (16 tenants) | socket-edge 503s | realtime 503s / handshake refusals | samples holding two realtime layouts |
+|---|---|---|---|---|
+| 60.1 s (fixed hold) | 63.1-67.3 s | 1,123 (+7.1 to +62.1 s) | 0 / 0 | 0 of 20 |
+| 6.9 s (new Pods Running and waiting) | 10.4-15.8 s | 6 (+9.0 to +9.8 s) | 0 / 0 | 0 of 14 |
+
+In both arms the new Pods listened 1-3 s after the prune, became Ready 12-13 s after they began listening
+(10 s settle plus the probe), and served frames before they were Ready. PostgreSQL did not restart.
 
 - **`injectLabels`.** Tanka prunes only objects carrying its environment label, which it adds when the
   environment's `spec.json` sets `injectLabels: true` (all three environments here do). Objects applied
@@ -144,8 +175,9 @@ evaluator K change. A realtime K change also restarts the socket-edge Deployment
   StatefulSets and their PodDisruptionBudgets once by hand; `tk prune` removes sets from the next K change on.
 - **Prune cannot be folded into the apply for this Tanka version.** Measured against `tk` v0.20.0: `tk apply
   --help` lists no prune flag, and `tk prune <path>` is a separate command. A GitOps applier with prune
-  enabled does it in one step. Skipping `tk prune` is safe, but leaves the new set waiting unready while
-  the old set keeps serving every tenant; run `tk prune` to complete the change.
+  enabled does it in one step. Skipping `tk prune` keeps one writer per tenant but leaves the new set waiting
+  unready. For the evaluator the old set keeps evaluating every tenant meanwhile. For realtime no viewer
+  receives frames until the prune, so run it as soon as the new Pods are Running.
 - **PostgreSQL restarts only on a tier change (or a K above the tier ceiling).** `max_connections` is in the
   PostgreSQL Pod template. A tier that carries `slices` (1k, 3k, 5k) renders it from the connection budget at
   2 x the tier's own K per role (`kChangeCeilingFactor`; the tier's constant: 1k 4 and 4, 3k 12 and 18), so any
