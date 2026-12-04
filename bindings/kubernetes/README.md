@@ -41,7 +41,7 @@ Separate experiment namespaces have separate databases/Vault state.
 
 ## Slices (realtime K)
 
-`slices.realtime` (default 1, or the `postgresSizing` tier's K below; 1 to 32, C5(6)) is the one value that sets both the realtime
+`slices.realtime` (default 1, or the `postgresSizing` tier's K below; 1 to 42, C5(6) as amended 2026-12-04) is the one value that sets both the realtime
 StatefulSet's `replicas` and the `NS_SLICE_COUNT` it renders into the Pod template. Each Pod reads
 its ordinal from the `apps.kubernetes.io/pod-index` label through the downward API
 (`NS_SLICE_ORDINAL`) and owns the tenants with `sha256(tenant) mod K == ordinal` (core
@@ -57,8 +57,9 @@ evaluator receives `NS_REALTIME_SLICE_PEERS` in ordinal order. At K=1 none of th
 socket-edge runs min(K, 16) replicas unless `socketEdge.replicas` states a count (1 to 16); every replica
 routes all K slices by the same static map and holds no session state.
 The socket-edge runs the application image's `deploy/multitenant/socket-edge.js` (`static-ownership.js` loads its
-route map). Images built before that loader accepted K 1 to 32 refuse a K above 8 when the socket-edge starts, so a
-realtime K above 8 needs an application image built from a deploy commit that includes it.
+route map). Images built before that loader accepted K 1 to 32 refuse a K above 8 when the socket-edge starts, and images
+built before it accepted K 1 to 42 refuse a K above 32, so a realtime K above 32 needs an application image built from a
+deploy commit that includes the 1..42 loader.
 
 ## Evaluator K
 
@@ -82,18 +83,19 @@ binding has no default for it. A roster change that moves the derived K is a K c
 
 **K per tier** (maintainer rulings 2026-12-02, alignment execution log `6af8c1b3e0` item 3, `82ea55e93f` and
 `d8f296a7a4`, and the ready-bound rule of 2026-12-03; provisional, refitted from the first operator's observed per-slice
-use). The `1k`, `3k` and `5k` `postgresSizing` tiers also carry the application K, sized on g-8vcpu-32gb application
+use). The `1k`, `3k`, `5k` and `10k` `postgresSizing` tiers also carry the application K, sized on g-8vcpu-32gb application
 nodes for the slower Xeon 8168 a DigitalOcean g- pool may draw: 1k evaluator K 2, realtime K 5; 3k 6 and 13; 5k 9 and
-21. Evaluator K is sized by T1 at planned peak (C5(3)). Realtime K is sized so that a slice's priming after a planned
+21; 10k 17 and 42. Evaluator K is sized by T1 at planned peak (C5(3)). Realtime K is sized so that a slice's priming after a planned
 restart, 20 s + busiest slice x 0.225 s (busiest by the binding's own residentMax rule), fits the 90 s ready bound.
-Each slice role runs at least 2 slices. 10k carries no K: the realtime rule gives 42, above the 1..32 bound, so a 10k
-deployment authors its K and its busiest realtime slice primes past the bound (read-derived). A role's authored
+Each slice role runs at least 2 slices. 10k's realtime K 42 is the reason the realtime bound is 42 (C5(6), amended
+2026-12-04); evaluator K stays 1 to 32. A role's authored
 `slices` value wins, and `evaluatorTenantsPerSlice` wins over the tier for the evaluator. The tier's `appNodeSize` is
 recorded in the inventory, not enforced. The same tiers carry `roleRequests`, each slice's use at the tier's slice
-size: realtime 210m/1800Mi (1k), 245m/2000Mi (3k), 250m/2100Mi (5k) (memory at the largest slice, every tenant
-watched), evaluator 520m (1k, 3k) or 580m (5k) (its memory stays the residentMax plan below). Realtime runs with
+size: realtime 210m/1800Mi (1k), 245m/2000Mi (3k), 250m/2100Mi (5k, 10k) (memory at the largest slice, every tenant
+watched), evaluator 520m (1k, 3k), 580m (5k) or 615m (10k) (its memory stays the residentMax plan below). Realtime runs with
 `--max-old-space-size` = max(4,288, ceil(1.26 x its planned request)) MiB (the evaluator's heapHeadroom), V8's default at these tiers. Requests only,
-no CPU limit. An authored `resources` value wins per field. A tier's K-change ceiling is 2 x K, at most 32.
+no CPU limit. An authored `resources` value wins per field. A tier's K-change ceiling is 2 x K, at most the role's bound (evaluator 32, realtime 42): the 5k tier's
+realtime ceiling is 42, so the 5k -> 10k doubling (21 -> 42) needs no PostgreSQL restart.
 Basis in the tier file's comment.
 
 - **Seed with the same K:** `NS_EVALUATOR_WORKERS=K scripts/secrets.sh seed ...` (the inventory's
@@ -385,7 +387,7 @@ unknown at render time and ownership is a hash, so a slice owns `Binomial(tenant
 `residentMax = min(tenantCount, ceil(mean + z x sqrt(mean x (1 - 1/K))))` with `mean = tenantCount / K`
 and `z = residentHeadroomZ` (default 4.5; the chance that any slice at K <= 8 exceeds it is below
 8e-5; 3.4e-5 at 10,000 tenants; at 10,000 tenants it is 9.0e-5 for K=20 and 1.9e-4 for K=32, union bound
-over slices of the exact binomial tail; evaluator K and realtime K are each 1 to 32). A slice over its limit evicts and reloads tenants rather than refusing them. A `roleEnv.evaluator` row of the
+over slices of the exact binomial tail; evaluator K is 1 to 32 and realtime K 1 to 42). A slice over its limit evicts and reloads tenants rather than refusing them. A `roleEnv.evaluator` row of the
 same name replaces the rendered value. Read the live limit with `SHOW max_connections` and the
 planned terms in the render inventory (`connectionBudget`).
 

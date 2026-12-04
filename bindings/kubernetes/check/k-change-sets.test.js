@@ -90,7 +90,7 @@ const pgTemplate = r => JSON.stringify(r.value.postgres.statefulset.spec.templat
 const maxConnections = r => Number(r.value.postgres.statefulset.spec.template.spec.containers.find(c => c.name === 'postgres').args.find(a => a.startsWith('max_connections=')).split('=')[1]);
 
 test('inside a tier, the PostgreSQL Pod template is the same at every K up to the tier ceiling, and a tier change moves it', () => {
-  for (const [tier, ceiling] of [['1k', { evaluator: 4, realtime: 10 }], ['3k', { evaluator: 12, realtime: 26 }], ['5k', { evaluator: 18, realtime: 32 }]]) {
+  for (const [tier, ceiling] of [['1k', { evaluator: 4, realtime: 10 }], ['3k', { evaluator: 12, realtime: 26 }], ['5k', { evaluator: 18, realtime: 42 }], ['10k', { evaluator: 32, realtime: 42 }]]) {
     const first = render({ postgresSizing: tier });
     assert.equal(first.status, 0, tier + ' ' + first.error);
     const tierK = first.value.components.evaluator.statefulset.spec.replicas;
@@ -105,11 +105,11 @@ test('inside a tier, the PostgreSQL Pod template is the same at every K up to th
     // previousSlices is not an input any more: it neither validates nor moves the template.
     assert.equal(first.inventory.connectionBudget.kChangeOverlap, undefined);
     // A K above the ceiling refuses, naming the tier and the way out.
-    // A ceiling capped at 32 (5k realtime) is the binding's own 1..32 bound instead.
+    // A ceiling capped at the role's bound (realtime 42 at 5k and 10k, evaluator 32 at 10k) is the binding's own bound instead.
     const overSlices = { evaluator: ceiling.evaluator + 1, realtime: ceiling.realtime + 1 };
     const over = render({ postgresSizing: tier, slices: overSlices });
     assert.notEqual(over.status, 0, tier);
-    assert.match(over.error, ceiling.realtime === 32 ? /slices.realtime must be an integer 1..32/ : new RegExp('the ' + tier + ' tier sizes max_connections'));
+    assert.match(over.error, ceiling.realtime === 42 || ceiling.evaluator === 32 ? /slices.(realtime|evaluator) must be an integer 1..(42|32)/ : new RegExp('the ' + tier + ' tier sizes max_connections'));
   }
   assert.notEqual(maxConnections(render({ postgresSizing: '1k' })), maxConnections(render({ postgresSizing: '3k' })));
   // Red control: without a tier the value follows K (the property is the tier's, not an accident of the render).
