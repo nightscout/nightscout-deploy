@@ -49,3 +49,10 @@ test('evaluator and realtime counts are selected independently; every sender get
   assert.throws(() => roles({ NS_EVALUATOR_WORKERS: '9', NS_REALTIME_WORKERS: '9' }), /NS_REALTIME_WORKERS must be explicit 1..8/);
   assert.throws(() => roles({ NS_EVALUATOR_WORKERS: '33', NS_REALTIME_WORKERS: '8' }), /NS_EVALUATOR_WORKERS must be explicit 1..32/);
 });
+
+// Evaluator K follows the input (C5(6), 2026-12-04): any K core's slice function takes, nothing above it.
+test('evaluator K above the old bound selects; only core\'s slice limit refuses', () => {
+  const { MAX_MEMBERS } = require('../../lib/pool-membership/slice');
+  for (const k of [33, 64, MAX_MEMBERS]) assert.equal(workers.selection({NS_EVALUATOR_WORKERS:String(k)}).workers, k);
+  assert.throws(() => workers.selection({NS_EVALUATOR_WORKERS:String(MAX_MEMBERS + 1)}));
+});

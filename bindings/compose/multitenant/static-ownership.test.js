@@ -53,6 +53,23 @@ test('rendered map routes canonical IDs with the exact core slice and rejects th
     .route(tenant(0)).consumerOrigin, good.upstreams[bucket(tenant(0), 2)]);
 });
 
+// Slice counts follow the inputs (C5(6), 2026-12-04): the loader and the planner take any K core's slice function
+// takes (lib/pool-membership/slice.js MAX_MEMBERS) and nothing above it; no fixed K or map-size constant of their own.
+test('the loader and the planner follow K: 43, 64 and core\'s slice limit load under the longest namespace; above it refuses', () => {
+  const { MAX_MEMBERS } = require('../../lib/pool-membership/slice');
+  const map = k => ({ version: 1, rule: RULE, count: k, upstreams: Array.from({ length: k }, (_, i) => 'http://realtime-k' + k + '-' + i + '.realtime-peers.' + 'n'.repeat(63) + '.svc:1339/') });
+  for (const k of [43, 64, MAX_MEMBERS]) {
+    const document = map(k);
+    const routing = staticOwnership.load({ [staticOwnership.MAP]: JSON.stringify(document), NS_REALTIME_STATIC_COUNT: String(k) });
+    for (let i = 0; i < 64; i++) assert.equal(routing.route(tenant(i)).consumerOrigin, document.upstreams[bucket(tenant(i), k)], 'K ' + k);
+    const planned = staticOwnership.plan(k, 2);
+    assert.equal(planned.count, k); assert.equal(planned.routes.upstreams.length, k);
+  }
+  assert.throws(() => staticOwnership.plan(MAX_MEMBERS + 1, 1), /STATIC_OWNERSHIP_COUNT/);
+  const over = map(MAX_MEMBERS + 1);
+  assert.throws(() => staticOwnership.load({ [staticOwnership.MAP]: JSON.stringify(over), NS_REALTIME_STATIC_COUNT: String(MAX_MEMBERS + 1) }), /STATIC_REALTIME_ROUTE_MAP/);
+});
+
 test('Compose expansion renders stable K1/K2 owners and N1/N2 upstreams and refuses mixed ordinal/count', () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-static-compose-'));
   const base = path.join(__dirname, 'compose.yaml');

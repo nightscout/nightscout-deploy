@@ -41,3 +41,10 @@ test('socket-edge routes each slice to exactly the one container that owns it (L
     assert.deepEqual(answering,[shape.realtime[index].service],'upstream '+index+' ('+host+') must resolve to slice '+index+' only');
   }
 });
+
+// Realtime K follows the input (C5(6), 2026-12-04): any K core's slice function takes, nothing above it.
+test('realtime K above the old bound selects; only core\'s slice limit refuses',()=>{
+  const {MAX_MEMBERS}=require('../../lib/pool-membership/slice');
+  for(const k of [9,64,MAX_MEMBERS])assert.equal(workers.selection({NS_REALTIME_WORKERS:String(k)}).workers,k);
+  assert.throws(()=>workers.selection({NS_REALTIME_WORKERS:String(MAX_MEMBERS+1)}));
+});
