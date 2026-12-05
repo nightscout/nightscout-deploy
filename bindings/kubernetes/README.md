@@ -378,6 +378,16 @@ ceiling fails the `evaluator-statefulset` check; raise the model or the headroom
 tenants and K=8 the render plans 1,399 residents, an 8,437 MiB request and a 10,631 MiB heap ceiling
 per evaluator. The ceiling is not a container limit: an evaluator that grows towards it uses memory
 above its request.
+The api memory request is `245 + 0.148 x tenantCount` MiB on every api Pod, with no limit and no heap flag
+(`connectionBudget.api` in the inventory): each Pod caches a service for every tenant it meets
+(core `api-tenant-cache.js`), and the edge spreads every tenant over every Pod, so the roster sizes it, not
+the replica count. The line runs through two warmed points (n = 1 each): 7 api Pods at 8,990 tenants met in
+the 2026-12-04 10k rolling-restart run, working set 1,576 MiB mean after about 1 h of load (largest 1,712),
+and 2 Pods at 200 tenants in a 26 h soak, RSS 275 MiB. The cache fills over about an hour, as rarer routes
+reach each tenant; a route mix that builds every storage port for every tenant costs about 193 kB per tenant
+(lab), not 155. Requests: 1k 393Mi, 3k 689Mi, 5k 985Mi, 10k 1725Mi. Core caps the cache at 10,000 tenants per
+Pod (`NS_POOL_API_TENANT_CACHE_MAX`); above that it evicts. V8's default heap ceiling (4,288 MiB) stays above
+1.26 x the request up to about 21,000 tenants. An authored `resources.api.requests.memory` wins.
 `PREDICTIONS_MAX_SIZE`, the single-site cap on each OpenAPS prediction curve an API v1 device
 status stores, is set with a `roleEnv.api` row (for example `{ "name": "PREDICTIONS_MAX_SIZE",
 "value": "48" }`). Every API replica gets it, and core gives every tenant that one value with the

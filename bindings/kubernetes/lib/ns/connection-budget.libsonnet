@@ -24,6 +24,11 @@
 //                     slice never gets a lower ceiling than before. The planned request is the tier's
 //                     roleRequests.realtime.memory, else the typical request; an authored request above the
 //                     ceiling is refused by the invariants (check/invariants.js), as for the evaluator.
+//   api memory request = baseMiB + perTenantMiB x tenantCount, every api Pod (API-MEMORY-SIZING): each Pod
+//                     caches a service per tenant it meets (core api-tenant-cache.js) and the edge spreads every
+//                     tenant over every Pod (no affinity), so the roster, not the replica count, sizes it.
+//                     No heap flag: V8's default (v8DefaultHeapMiB) is above heapHeadroom x this request up to
+//                     about 21,000 tenants, and the cache stops growing at core's cap (10,000 tenants per Pod).
 //   residentMax     = min(tenantCount, ceil(mean + z × sqrt(mean × (1 − 1/K)))), mean = tenantCount / K,
 //                     z = residentHeadroomZ (default 4.5). Ownership is sha256-range-v1 over tenant ids
 //                     unknown at render time, so the busiest slice is Binomial(tenantCount, 1/K) above the
@@ -87,6 +92,13 @@
     // V8's default heap ceiling, the floor of the realtime flag: heap_size_limit read in the app image (Node 24.22.1,
     // no flag, 16 GiB or more of host; RT-GC-DENSITY). Realtime reuses evaluatorMemory.heapHeadroom (maintainer 2026-12-03).
     v8DefaultHeapMiB: 4288,
+    // api working set per Pod once its tenant cache is warm (about 1 h of load; rare routes build their parts last).
+    // Measured (lane API-MEMORY-SIZING, 2026-12-05), a line through two warmed points, n = 1 each: bm10kd2's 7 api Pods
+    // at 8,990 tenants met, metrics-server working set 1,576 MiB mean (22:10-22:27Z, 476 samples, largest 1,712), and
+    // soak s6's 2 Pods at 200 tenants, process RSS 275 MiB (hours 20-27; no working-set series). 0.148 MiB is about
+    // 155 kB per tenant, above the old-space 122 kB (API-HEAP) and below a fully built tenant's 193 kB (lab, every
+    // route reached: read the route mix before trusting the slope). Not an input: refit from a run.
+    apiMemory: { baseMiB: 245, perTenantMiB: 0.148 },
     residentHeadroomZ: 4.5,
     // A tier with `slices` sizes max_connections for this multiple of its own K per role (K-CHANGE-A1): a
     // K change inside it does not restart PostgreSQL. The same multiple bounds the old set the namespace
@@ -183,6 +195,7 @@
     local tierRoleRequests = if tierName == null then {} else std.get(std.get(tiersAll, tierName, {}), 'roleRequests', {});
     local realtimeRequestMiB = $.mib(std.get(std.get(tierRoleRequests, 'realtime', {}), 'memory', (import 'typical-requests.json').realtime.memory));
     local realtimeHeapMiB = std.max(d.v8DefaultHeapMiB, std.ceil(em.heapHeadroom * realtimeRequestMiB));
+    local apiRequestMiB = std.ceil(d.apiMemory.baseMiB + d.apiMemory.perTenantMiB * c.tenantCount);
     {
       pools: p,
       perPod: perPod,
@@ -219,6 +232,12 @@
         heapHeadroom: em.heapHeadroom,
         v8DefaultHeapMiB: d.v8DefaultHeapMiB,
         heapMiB: realtimeHeapMiB,
+      },
+      api: {
+        tenants: c.tenantCount,
+        baseMiB: d.apiMemory.baseMiB,
+        perTenantMiB: d.apiMemory.perTenantMiB,
+        memoryRequestMiB: apiRequestMiB,
       },
       // Realtime takes the evaluator's rule (RT-GC-DENSITY), with V8's default as the floor.
       realtimeCommand: ['node', '--max-old-space-size=' + std.toString(realtimeHeapMiB), 'deploy/multitenant/entrypoint.js', 'realtime'],

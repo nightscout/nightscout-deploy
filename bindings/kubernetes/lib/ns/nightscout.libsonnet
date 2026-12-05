@@ -931,11 +931,12 @@
     local plan = budget.plan(c);
     // Planned requests: the evaluator from its owned tenants, PostgreSQL from max_connections.
     // A 1k or 3k tier's roleRequests (per-slice use at the ruled K) replace the typical request; authored
-    // resources still win. The evaluator's memory stays the residentMax plan.
+    // resources still win. The evaluator's memory stays the residentMax plan; api's follows the roster.
     local tier = $.postgresSizing(c);
     local roleRequests = if tier == null then {} else tier.roleRequests;
     local typical = std.mergePatch(import 'typical-requests.json', roleRequests) + {
       evaluator+: { memory: budget.quantity(plan.evaluator.memoryRequestMiB) },
+      api+: { memory: budget.quantity(plan.api.memoryRequestMiB) },
       postgres+: { memory: budget.quantity(budget.mib(super.memory) + plan.postgresMemoryMiB) },
     };
     assert std.member(['limits-v1', 'requests-v1'], c.resourceAccounting) : 'unknown resource accounting';

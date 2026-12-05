@@ -353,7 +353,11 @@ test('only the lab client argument changes between ten and ten thousand tenants'
     evaluator.env.find(row => row.name === 'NS_EVALUATOR_RESIDENT_MAX').value = '';
     evaluator.resources.requests.memory = '';
     evaluator.command = evaluator.command.filter(arg => !arg.startsWith('--max-old-space-size='));
-    // The namespace quota sums the requests, so its memory total moves with the evaluator request.
+    // api memory follows the roster (every api Pod caches every tenant it meets): 245 + 0.148 MiB per tenant.
+    const api = roleContainer(manifests, 'api');
+    assert.equal(api.resources.requests.memory, expectedCount === 10 ? '247Mi' : '1725Mi');
+    api.resources.requests.memory = '';
+    // The namespace quota sums the requests, so its memory total moves with the evaluator and api requests.
     for (const object of Object.values(manifests.budget)) if (object?.spec?.hard?.['requests.memory']) object.spec.hard['requests.memory'] = '';
     assert.ok(!manifests.verification, 'no verification Job');
     return manifests;
