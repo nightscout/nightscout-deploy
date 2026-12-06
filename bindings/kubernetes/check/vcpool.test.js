@@ -38,7 +38,9 @@ test('on: one StatefulSet replica, its listener, the connector-entry Job and eve
   assert.equal(sts.spec.replicas, 1);
   assert.equal(sts.spec.serviceName, 'vcpool-internal');
   const c = sts.spec.template.spec.containers[0];
-  assert.deepEqual(c.command, ['node', 'deploy/multitenant/entrypoint.js', 'vcpool']);
+  // the V8 heap ceiling is 0.75 x the limit (1.75 x the 256Mi request), DAY2-RESILIENCE
+  assert.deepEqual(c.command, ['node', '--max-old-space-size=336', 'deploy/multitenant/entrypoint.js', 'vcpool']);
+  assert.deepEqual(c.resources.limits, { memory: '448Mi' });
   const env = Object.fromEntries(c.env.map(e => [e.name, e.value]));
   assert.equal(env.NS_VCPOOL_API_URL, 'http://api:1337');
   assert.equal(env.NS_VCPOOL_ALLOW_HOSTS, 'nightscout-upstream');

@@ -101,46 +101,66 @@ test('two API processes route to two private writer-driven evaluator and realtim
   assert.ok(failures().some(x => x.failures.some(f => f.includes('writer target counts'))));
 });
 
-test('evaluator heap ceiling invariant: green as rendered, red without the flag or under an authored request above it', () => {
+// DAY2-RESILIENCE: heap ceiling = floor(0.75 x memory limit) and limit = ceil(1.75 x request) for every long-running Node role;
+// an authored request or limit moves both; the invariant memory-limits is red without the flag, over 0.75 x the limit, or without a limit.
+test('evaluator heap ceiling invariant: green as rendered, red without the flag or with a heap above 0.75 x the limit', () => {
   const r = render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 8, realtime: 8 } });
   assert.equal(r.status, 0, r.error);
   const failing = value => checks(manifests(value), r.inventory, composeDir, {}).filter(x => x.failures.length).map(x => x.failures.join('; ')).join('\n');
   assert.equal(failing(r.value), '');
   const container = evaluatorOf(r.value), command = container.command;
+  const request = Number(container.resources.requests.memory.slice(0, -2)), limit = Number(container.resources.limits.memory.slice(0, -2));
+  assert.equal(limit, Math.ceil(1.75 * request));
+  assert.equal(command[1], '--max-old-space-size=' + Math.floor(0.75 * limit));
   container.command = ['node', 'deploy/multitenant/entrypoint.js', 'evaluator'];
-  assert.match(failing(r.value), /planned V8 heap ceiling/, 'no flag: V8 default ceiling');
+  assert.match(failing(r.value), /evaluator needs exactly one V8 heap ceiling flag right after node/, 'no flag: red');
+  container.command = ['node', '--max-old-space-size=' + (Math.floor(0.75 * limit) + 1), 'deploy/multitenant/entrypoint.js', 'evaluator'];
+  assert.match(failing(r.value), /V8 heap ceiling \d+ MiB is above 0.75 x its memory limit/, 'one MiB over: red');
   container.command = command;
-  container.resources.requests.memory = '11Gi';
-  assert.match(failing(r.value), /heap ceiling \(10631 MiB\) must be at or above its memory request \(11Gi\)/);
+  const kept = container.resources.limits;
+  delete container.resources.limits;
+  assert.match(failing(r.value), /evaluator needs a memory limit \(none\)/, 'no limit: red');
+  container.resources.limits = kept;
+  assert.equal(failing(r.value), '', 'restored');
+  // An authored request moves the limit and the heap with it; an authored limit replaces the factor; a limit below the request refuses.
   const authored = render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 8, realtime: 8 }, resources: { evaluator: { requests: { memory: '11Gi' } } } });
   assert.equal(authored.status, 0, authored.error);
-  assert.match(checks(manifests(authored.value), authored.inventory, composeDir, {}).filter(x => x.failures.length).map(x => x.failures.join('; ')).join('\n'), /must be at or above its memory request \(11Gi\)/, 'raise evaluatorMemory or heapHeadroom instead');
+  const a = evaluatorOf(authored.value);
+  assert.equal(a.resources.limits.memory, Math.ceil(1.75 * 11264) + 'Mi');
+  assert.equal(a.command[1], '--max-old-space-size=' + Math.floor(0.75 * Math.ceil(1.75 * 11264)));
+  assert.deepEqual(checks(manifests(authored.value), authored.inventory, composeDir, {}).filter(x => x.failures.length), []);
+  const limited = render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 8, realtime: 8 }, resources: { evaluator: { limits: { memory: '9Gi' } } } });
+  assert.equal(evaluatorOf(limited.value).command[1], '--max-old-space-size=' + Math.floor(0.75 * 9216));
+  const below = render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 8, realtime: 8 }, resources: { evaluator: { limits: { memory: '1Gi' } } } });
+  assert.notEqual(below.status, 0);
+  assert.match(below.error, /limits\.memory 1Gi is below its memory request/);
 });
 
-// RT-GC-DENSITY (measured, n = 1, 2026-12-03): realtime takes the evaluator's heap rule as a node flag,
-// max(V8 default 4,288 MiB, ceil(evaluator heapHeadroom 1.26 x planned request)), never NODE_OPTIONS.
-test('realtime heap ceiling: the V8 default floor at tier sizes, the rule above it; the invariant is red without the flag or under a larger request', () => {
+test('realtime heap ceiling: 0.75 x its limit (1.75 x the tier request); no tier uses the busiest-slice line; red without the flag or over the limit', () => {
   const realtimeOf = value => value.components.realtime.statefulset.spec.template.spec.containers.find(x => x.name === 'realtime');
   const r = render({ tenantCount: 3000, apiReplicas: 2, postgresSizing: '3k' });
   assert.equal(r.status, 0, r.error);
   const plan = r.inventory.connectionBudget.realtime, container = realtimeOf(r.value);
-  assert.equal(plan.heapHeadroom, 1.26, 'the evaluator headroom');
-  assert.equal(plan.heapMiB, Math.max(4288, Math.ceil(1.26 * plan.memoryRequestMiB)));
   assert.equal(plan.memoryRequestMiB + 'Mi', container.resources.requests.memory, 'the plan reads the tier request');
-  assert.deepEqual(container.command, ['node', '--max-old-space-size=' + plan.heapMiB, 'deploy/multitenant/entrypoint.js', 'realtime']);
+  assert.equal(container.resources.requests.memory, '2000Mi');
+  assert.equal(container.resources.limits.memory, '3500Mi');
+  assert.deepEqual(container.command, ['node', '--max-old-space-size=2625', 'deploy/multitenant/entrypoint.js', 'realtime']);
+  assert.equal(plan.heapMiB, 2625);
   assert.ok(!(container.env || []).some(e => e.name === 'NODE_OPTIONS'));
-  assert.equal(render({ tenantCount: 3000, apiReplicas: 2 }).inventory.connectionBudget.realtime.heapMiB, 4288, 'no tier, typical request: the floor');
-  // Above the floor the rule applies.
-  const raised = render({ tenantCount: 3000, apiReplicas: 2, evaluatorMemory: { heapHeadroom: 4 }, postgresSizing: '3k' });
-  assert.equal(raised.inventory.connectionBudget.realtime.heapMiB, Math.ceil(4 * plan.memoryRequestMiB));
+  // No tier: 400 + 5.7 x busiest slice (mean + 3 sd), rounded up to 100 MiB; soak s6's 200 tenants at K 2 gives 1,100 (measured 1,080).
+  const none = render({ tenantCount: 200, apiReplicas: 2, slices: { evaluator: 1, realtime: 2 } });
+  assert.equal(realtimeOf(none.value).resources.requests.memory, '1100Mi');
+  assert.equal(realtimeOf(none.value).resources.limits.memory, '1925Mi');
   const failing = value => checks(manifests(value), r.inventory, composeDir, {}).filter(x => x.failures.length).map(x => x.failures.join('; ')).join('\n');
   assert.equal(failing(r.value), '');
   const command = container.command;
   container.command = ['node', 'deploy/multitenant/entrypoint.js', 'realtime'];
-  assert.match(failing(r.value), /realtime runs the entrypoint directly with the planned V8 heap ceiling/, 'no flag: red');
+  assert.match(failing(r.value), /realtime runs the entrypoint directly with one V8 heap ceiling flag/, 'no flag: red');
+  container.command = ['node', '--max-old-space-size=2626', 'deploy/multitenant/entrypoint.js', 'realtime'];
+  assert.match(failing(r.value), /V8 heap ceiling 2626 MiB is above 0.75 x its memory limit 3500Mi/);
   container.command = command;
   container.resources.requests.memory = '5Gi';
-  assert.match(failing(r.value), /realtime V8 heap ceiling \(4288 MiB\) must be at or above V8's default and its memory request \(5Gi\)/);
+  assert.match(failing(r.value), /needs a memory limit \(3500Mi\) at or above its request \(5Gi\)/);
 });
 
 test('evaluator K from the roster: ceil(tenantCount / evaluatorTenantsPerSlice), an authored slices.evaluator overrides it, K above the slice limit refuses', () => {

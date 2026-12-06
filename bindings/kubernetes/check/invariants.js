@@ -128,7 +128,8 @@ function checks (all, inventory, composeDir, envMain) {
   run('secrets-by-reference', fail => {
     const SECRET_NAME = /^(?!.*_(TTL|FILE|PATH|ENV|DIR)$).*(PASSWORD|TOKEN|SECRET|CREDENTIAL|PRIVATE)|_PG$|^NS_VAULT_[0-9]+$/;
     const SECRET_VALUE = [/[a-z]+:\/\/[^\s/:@]+:[^\s@]+@/i, /\bhvs\.[A-Za-z0-9_-]{20,}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/];
-    for (const m of all) if (m.kind === 'Secret') fail('Secret/' + m.metadata.name + ' is rendered; Secrets are created at apply time, never committed');
+    // The one exception is the empty ns-vault-unseal (no data of any kind): its key is patched in by the provision step (check vault-unseal).
+    for (const m of all) if (m.kind === 'Secret' && !(m.metadata.name === 'ns-vault-unseal' && !['data', 'stringData', 'binaryData'].some(f => f in m))) fail('Secret/' + m.metadata.name + ' is rendered; Secrets are created at apply time, never committed');
     for (const m of all.filter(m => m.kind === 'ConfigMap')) {
       for (const [k, v] of Object.entries(m.data || {})) if (SECRET_VALUE.some(re => re.test(v))) fail('ConfigMap/' + m.metadata.name + ' key ' + k + ' holds credential material');
     }
@@ -205,13 +206,8 @@ function checks (all, inventory, composeDir, envMain) {
     const container = podSpec(w).containers.find(c => c.name === 'evaluator'), env = container.env || [];
     if (env.find(e => e.name === 'NS_EVALUATOR_SLICES')?.value !== String(k)) fail('NS_EVALUATOR_SLICES must equal slices.evaluator');
     if (env.some(e => ['NS_PGSTREAM_EVALUATOR_SLICE', 'NS_PGSTREAM_RECEIVER_URL', 'NS_SLICE_ORDINAL'].includes(e.name))) fail('the evaluator derives its slice and receiver from its hostname and K');
-    // The entrypoint runs directly, with one node flag: the V8 heap ceiling from the memory plan.
-    const plan = inventory.connectionBudget?.evaluator || {};
-    if (JSON.stringify(container.command) !== JSON.stringify(['node', '--max-old-space-size=' + plan.heapMiB, 'deploy/multitenant/entrypoint.js', 'evaluator'])) fail('the evaluator runs the entrypoint directly with the planned V8 heap ceiling');
-    // Planned or authored, the memory request must sit below the heap ceiling, or V8 ends the process first.
-    const q = String(container.resources?.requests?.memory || ''), unit = { Mi: 1, Gi: 1024 }[q.slice(-2)];
-    const request = unit ? Number(q.slice(0, -2)) * unit : NaN;
-    if (!(Number.isInteger(plan.heapMiB) && plan.heapMiB >= plan.memoryRequestMiB && plan.heapMiB >= request)) fail('the evaluator V8 heap ceiling (' + plan.heapMiB + ' MiB) must be at or above its memory request (' + q + ')');
+    // The entrypoint runs directly, with one node flag: the V8 heap ceiling (memory-limits checks its value against the limit).
+    if (container.command?.[0] !== 'node' || !/^--max-old-space-size=\d+$/.test(container.command?.[1] || '') || container.command.slice(2).join(' ') !== 'deploy/multitenant/entrypoint.js evaluator') fail('the evaluator runs the entrypoint directly with one V8 heap ceiling flag');
     if (env.some(e => e.name === 'NODE_OPTIONS')) fail('the evaluator takes no NODE_OPTIONS');
   });
 
@@ -222,13 +218,9 @@ function checks (all, inventory, composeDir, envMain) {
     const env = Object.fromEntries((podSpec(w).containers.find(c => c.name === 'realtime').env || []).map(e => [e.name, e]));
     if (env.NS_SLICE_COUNT?.value !== String(w.spec.replicas) || w.spec.replicas !== inventory.slices.realtime) fail('NS_SLICE_COUNT and replicas must both be slices.realtime');
     if (env.NS_SLICE_ORDINAL?.valueFrom?.fieldRef?.fieldPath !== "metadata.labels['apps.kubernetes.io/pod-index']") fail('NS_SLICE_ORDINAL must come from the pod-index label');
-    // The realtime heap ceiling (RT-GC-DENSITY): one node flag, max(V8 default, ceil(headroom x planned request)),
-    // at or above the rendered request; never NODE_OPTIONS.
-    const container = podSpec(w).containers.find(c => c.name === 'realtime'), plan = inventory.connectionBudget?.realtime || {};
-    if (JSON.stringify(container.command) !== JSON.stringify(['node', '--max-old-space-size=' + plan.heapMiB, 'deploy/multitenant/entrypoint.js', 'realtime'])) fail('realtime runs the entrypoint directly with the planned V8 heap ceiling');
-    const q = String(container.resources?.requests?.memory || ''), unit = { Mi: 1, Gi: 1024 }[q.slice(-2)];
-    const request = unit ? Number(q.slice(0, -2)) * unit : NaN;
-    if (!(Number.isInteger(plan.heapMiB) && plan.heapMiB >= plan.v8DefaultHeapMiB && plan.heapMiB >= plan.memoryRequestMiB && plan.heapMiB >= request)) fail('the realtime V8 heap ceiling (' + plan.heapMiB + ' MiB) must be at or above V8\'s default and its memory request (' + q + ')');
+    // The realtime heap ceiling: one node flag derived from its memory limit (memory-limits checks its value); never NODE_OPTIONS.
+    const container = podSpec(w).containers.find(c => c.name === 'realtime');
+    if (container.command?.[0] !== 'node' || !/^--max-old-space-size=\d+$/.test(container.command?.[1] || '') || container.command.slice(2).join(' ') !== 'deploy/multitenant/entrypoint.js realtime') fail('realtime runs the entrypoint directly with one V8 heap ceiling flag');
     if ((container.env || []).some(e => e.name === 'NODE_OPTIONS')) fail('realtime takes no NODE_OPTIONS');
   });
 
@@ -346,7 +338,7 @@ function checks (all, inventory, composeDir, envMain) {
     for (const w of workloads) {
       // Opt-in lab metrics: exactly its two containers, at exactly the digests the inventory declares.
       const lab = inventory.labMetrics?.enabled ? { prometheus: inventory.labMetrics.images.prometheus, 'postgres-exporter': inventory.labMetrics.images.postgresExporter } : {};
-      for (const c of containersOf(podSpec(w))) if (Object.hasOwn(lab, c.name) ? c.image!==lab[c.name] : !['postgres','vault','vault-agent','nginx'].includes(c.name) && c.image!==inventory.images.app) fail(c.name+' image differs from declared immutable application image');
+      for (const c of containersOf(podSpec(w))) if (Object.hasOwn(lab, c.name) ? c.image!==lab[c.name] : !['postgres','vault','vault-agent','unseal','nginx'].includes(c.name) && c.image!==inventory.images.app) fail(c.name+' image differs from declared immutable application image');
       const a=w.metadata.annotations||{};
       if (a['nightscout.org/source-commit']!==inventory.sourceCommit || a['nightscout.org/image-deploy-commit']!==inventory.imageDeployCommit || a['nightscout.org/binding-identity']!==inventory.bindingIdentity) fail(id(w)+' provenance annotations differ from inventory');
     }
@@ -356,6 +348,88 @@ function checks (all, inventory, composeDir, envMain) {
     const bootstrap=containersOf(podSpec(workloads.find(w=>w.metadata.name==='provision'))).find(c=>c.name==='bootstrap');
     const env=Object.fromEntries(bootstrap.env.map(e=>[e.name,e.value]));
     if(env.NS_SOURCE_COMMIT!==inventory.sourceCommit || env.NS_DEPLOY_COMMIT!==inventory.imageDeployCommit || env.NS_INPUT_TRANSPORT !== 'writer-driven')fail('bootstrap source/producer identity is missing or wrong');
+  });
+
+  run('memory-limits', fail => {
+    // DAY2-RESILIENCE: every long-running Node role (a Deployment or StatefulSet container running node from the application
+    // image) carries a memory limit of at least its request and one V8 heap ceiling of at most 0.75 x that limit, so a role over
+    // its limit is restarted alone and the heap never outruns the limit or the node. Applies to requests-v1 renders.
+    if ((inventory.resourceAccounting || 'limits-v1') !== 'requests-v1') return;
+    const miB = q => { const m = /^([0-9]+)(Mi|Gi)$/.exec(String(q || '')); return m ? Number(m[1]) * (m[2] === 'Gi' ? 1024 : 1) : NaN; };
+    let seen = 0;
+    for (const w of workloads) {
+      if (!['Deployment', 'StatefulSet'].includes(w.kind)) continue;
+      for (const c of podSpec(w).containers || []) {
+        if (c.command?.[0] !== 'node' || c.image !== inventory.images.app) continue;
+        seen++;
+        const flag = (c.command || []).filter(a => /^--max-old-space-size=/.test(a));
+        const request = miB(c.resources?.requests?.memory), limit = miB(c.resources?.limits?.memory);
+        if (!(limit >= request)) { fail(id(w) + ' container ' + c.name + ' needs a memory limit (' + (c.resources?.limits?.memory || 'none') + ') at or above its request (' + c.resources?.requests?.memory + ')'); continue; }
+        const heap = flag.length === 1 && c.command[1] === flag[0] ? Number(flag[0].split('=')[1]) : NaN;
+        if (!(Number.isInteger(heap) && heap > 0)) fail(id(w) + ' container ' + c.name + ' needs exactly one V8 heap ceiling flag right after node');
+        else if (heap > 0.75 * limit) fail(id(w) + ' container ' + c.name + ' V8 heap ceiling ' + heap + ' MiB is above 0.75 x its memory limit ' + c.resources.limits.memory);
+        if ((c.env || []).some(e => e.name === 'NODE_OPTIONS')) fail(id(w) + ' container ' + c.name + ' takes no NODE_OPTIONS');
+      }
+    }
+    if (!seen) fail('no long-running Node role found');
+  });
+
+  run('long-running-limits', fail => {
+    // DAY2-RESILIENCE: every long-running role has a memory limit at or above its request, so a role over its limit is
+    // restarted alone and the node stays Ready: the Node roles (memory-limits) and the non-Node roles api-side edge (nginx),
+    // vault, its unseal sidecar and postgres. Exempt: one-shot Jobs and CronJobs (provision steps, primer, connector-entry,
+    // the device-status seal), which end on their own, and the opt-in lab sidecars and the Vault Agent, which are not roles.
+    if ((inventory.resourceAccounting || 'limits-v1') !== 'requests-v1') return;
+    const miB = q => { const m = /^([0-9]+)(Mi|Gi)$/.exec(String(q || '')); return m ? Number(m[1]) * (m[2] === 'Gi' ? 1024 : 1) : NaN; };
+    const roles = ['api', 'evaluator', 'realtime', 'tenant-admin', 'admin', 'ui', 'vcpool', 'nginx', 'vault', 'unseal', 'postgres'];
+    const found = new Set();
+    for (const w of workloads) {
+      if (!['Deployment', 'StatefulSet'].includes(w.kind)) continue;
+      for (const c of containersOf(podSpec(w))) {
+        if (!roles.includes(c.name)) continue;
+        found.add(c.name);
+        if (!(miB(c.resources?.limits?.memory) >= miB(c.resources?.requests?.memory))) fail(id(w) + ' long-running role ' + c.name + ' needs a memory limit at or above its request');
+      }
+    }
+    for (const r of ['api', 'evaluator', 'realtime', 'tenant-admin', 'admin', 'ui', 'nginx', 'vault', 'unseal', 'postgres']) if (!found.has(r)) fail('long-running role ' + r + ' not found');
+  });
+
+  run('vault-unseal', fail => {
+    // DAY2-RESILIENCE: Vault unseals itself from the one Secret ns-vault-unseal. (1) The unseal sidecar has no service-account
+    // token: no token volume reaches it and the Pod mounts none by default. (2) The Secret is rendered without data, so apply
+    // never clears the key the provision step patched. (3) The provision step's Role names that one Secret with get and patch only:
+    // no create, list, watch or any other verb, no wildcard. (4) Nothing but vault mounts the Secret, and only the custody step
+    // holds a Kubernetes API credential.
+    const vault = workloads.find(w => w.metadata.name === 'vault');
+    const spec = vault && podSpec(vault);
+    const sidecar = (spec?.initContainers || []).find(c => c.name === 'unseal');
+    if (!sidecar) return fail('the vault Pod needs the unseal sidecar');
+    if (sidecar.restartPolicy !== 'Always') fail('the unseal sidecar must be a native sidecar (restartPolicy Always)');
+    if (spec.automountServiceAccountToken !== false) fail('the vault Pod must not mount a service-account token by default');
+    const tokenVolumes = new Set((spec.volumes || []).filter(v => (v.projected?.sources || []).some(x => x.serviceAccountToken)).map(v => v.name));
+    for (const m of sidecar.volumeMounts || []) {
+      if (tokenVolumes.has(m.name) || /serviceaccount|ns-kube/.test(m.mountPath)) fail('the unseal sidecar must not mount a service-account token (' + m.name + ')');
+    }
+    const unsealVolume = (spec.volumes || []).find(v => v.secret?.secretName === 'ns-vault-unseal');
+    const users = containersOf(spec).filter(c => (c.volumeMounts || []).some(m => m.name === unsealVolume?.name)).map(c => c.name);
+    if (!unsealVolume || users.join() !== 'unseal') fail('only the unseal sidecar mounts ns-vault-unseal (' + users.join() + ')');
+    const secret = all.find(m => m.kind === 'Secret' && m.metadata.name === 'ns-vault-unseal');
+    if (!secret) fail('the render must create the Secret ns-vault-unseal');
+    else if (['data', 'stringData', 'binaryData'].some(f => f in secret)) fail('ns-vault-unseal must render with no data, so an apply never clears the patched key');
+    const role = all.find(m => m.kind === 'Role' && m.metadata.name === 'vault-unseal-custody');
+    const rules = role?.rules || [];
+    const names = [...new Set(rules.flatMap(r => r.resourceNames || []))];
+    if (!role || rules.length !== 1 || names.join() !== 'ns-vault-unseal' || rules[0].resources.join() !== 'secrets' || rules[0].apiGroups.join() !== '') fail('the custody Role must name the one Secret ns-vault-unseal and nothing else');
+    else if ([...rules[0].verbs].sort().join() !== 'get,patch') fail('the custody Role may only get and patch (found ' + rules[0].verbs.join() + '): no create, list or watch');
+    for (const w of workloads) {
+      for (const v of podSpec(w).volumes || []) if (v.secret?.secretName === 'ns-vault-unseal' && w !== vault) fail(id(w) + ' mounts ns-vault-unseal');
+      if (w.metadata.name === 'provision') {
+        const holders = containersOf(podSpec(w)).filter(c => (c.volumeMounts || []).some(m => (podSpec(w).volumes.find(v => v.name === m.name)?.projected?.sources || []).some(x => x.serviceAccountToken))).map(c => c.name);
+        if (holders.join() !== 'vault-unseal-custody' || podSpec(w).automountServiceAccountToken !== false) fail('only vault-unseal-custody holds a Kubernetes API credential in the provision Job (' + holders.join() + ')');
+      }
+    }
+    const bindings = all.filter(m => m.kind === 'RoleBinding' && m.roleRef?.name === 'vault-unseal-custody');
+    if (bindings.length !== 1 || (bindings[0].subjects || []).map(x => x.name).join() !== 'vault-unseal-custody') fail('the custody Role binds only the vault-unseal-custody ServiceAccount');
   });
 
   run('container-budgets', fail => {
@@ -406,7 +480,7 @@ function checks (all, inventory, composeDir, envMain) {
     const job=workloads.find(w=>w.metadata.name==='provision');
     if(job?.spec.backoffLimit!==0||!job?.spec.activeDeadlineSeconds)fail('provision requires no retry and a finite deadline');
     const spec=podSpec(job);
-    if((spec.initContainers||[]).map(c=>c.name).join(',')!=='wait-stores,bootstrap'||spec.containers.map(c=>c.name).join(',')!=='vault-kubernetes-auth')
+    if((spec.initContainers||[]).map(c=>c.name).join(',')!=='wait-stores,bootstrap,vault-unseal-custody'||spec.containers.map(c=>c.name).join(',')!=='vault-kubernetes-auth')
       fail('provision must run the registry bootstrap followed by Kubernetes auth');
     if((spec.volumes||[]).some(v=>v.name==='ownership-grants'))fail('C2 already owns admin grants; historical overlay is refused');
     const credentialMounts=['postgres-password','credentials-postgres','credentials-vault','credentials-seal','credentials-migration'];

@@ -93,9 +93,8 @@ Each slice role runs at least 2 slices. 10k's realtime K 42 is the reason the re
 `slices` value wins, and `evaluatorTenantsPerSlice` wins over the tier for the evaluator. The tier's `appNodeSize` is
 recorded in the inventory, not enforced. The same tiers carry `roleRequests`, each slice's use at the tier's slice
 size: realtime 210m/1800Mi (1k), 245m/2000Mi (3k), 250m/2100Mi (5k, 10k) (memory at the largest slice, every tenant
-watched), evaluator 520m (1k, 3k), 580m (5k) or 615m (10k) (its memory stays the residentMax plan below). Realtime runs with
-`--max-old-space-size` = max(4,288, ceil(1.26 x its planned request)) MiB (the evaluator's heapHeadroom), V8's default at these tiers. Requests only,
-no CPU limit. An authored `resources` value wins per field. A tier's K-change ceiling is 2 x K, at most the role's bound (evaluator 32, realtime 42): the 5k tier's
+watched), evaluator 520m (1k, 3k), 580m (5k) or 615m (10k) (its memory stays the residentMax plan below). Realtime runs with a memory limit of 1.75 x its request and
+`--max-old-space-size` = 0.75 x that limit (see the memory rule below). No CPU limit. An authored `resources` value wins per field. A tier's K-change ceiling is 2 x K, at most the role's bound (evaluator 32, realtime 42): the 5k tier's
 realtime ceiling is 42, so the 5k -> 10k doubling (21 -> 42) needs no PostgreSQL restart.
 Basis in the tier file's comment.
 
@@ -304,7 +303,20 @@ in the application image (`ops/seed.cjs`, which runs the deployment's
 `credentials.js` and `render.js`). The provision Job only reads its mounted
 `ns-credentials-postgres` and `ns-credentials-vault` Secrets to create the PostgreSQL roles and the
 Vault tokens with the seeded ids. Vault's own unseal key and root token come from its
-initialization and stay on the Job's `provision-state` volume. No container holds output for
+initialization and stay on the Job's `provision-state` volume.
+
+Vault unseal: the Vault Pod's `unseal` sidecar unseals it after any restart from Secret
+`ns-vault-unseal`, which the provision step `vault-unseal-custody` fills with the unseal key alone
+(never the root token) on every apply and restore. The step's ServiceAccount has a Role with `get` and
+`patch` on that one Secret name and no `create`, `list` or `watch`; the render creates the Secret with
+no data so a re-apply leaves the key in place; the sidecar mounts no service-account token; a cold
+backup does not carry the Secret. A key beside Vault suits the lab; production uses a KMS, transit
+Vault or an HSM. See [the Kubernetes runbook](../../operator/runbooks/host-and-dependency-replacement.md#kubernetes-binding).
+
+Memory: every long-running role has a memory limit (1.75 x its request; nginx 2 x, PostgreSQL 1.25 x,
+Vault 256Mi, the unseal sidecar 64Mi) and every Node role a V8 heap ceiling of 0.75 x its limit
+(`--max-old-space-size`), so a role over its limit is restarted alone and the node stays Ready. An
+authored limit replaces the factor and the heap follows it; one below the request refuses to render. No container holds output for
 export and nothing waits for an acknowledgement. The tenant-admin Secret also carries its
 dedicated owner settings login. Existing installations follow the
 [owner display settings upgrade](../compose/multitenant/PLATFORM-UPGRADE.md#enable-owner-display-editing-on-an-existing-deployment).
@@ -353,7 +365,7 @@ ceiling does not move it (see Changing K); a render above it refuses. An explici
 10,000) must hold the budget, or the render refuses. The PostgreSQL memory request adds 2 MiB per
 connection above 140 to its typical request.
 
-The evaluator memory request is `baseMiB + perResidentMiB x residentMax`, with no limit. The
+The evaluator memory request is `baseMiB + perResidentMiB x residentMax`, with a limit of 1.75 x the request (below). The
 defaults, 1483 and 4.97, are typical use (`requests-typical-scheduler-decides`): the least-squares
 line through the mean working set of 18 evaluator Pods on the 2026-11-29 K ladder (kind, core
 `38be3da67`, 3,000-tenant v2 history, every owned tenant resident; 2 slices at about 1,500
@@ -363,21 +375,26 @@ V8 heap, measured in process). Below about 400 residents the line overstates use
 DOKS used 1,505 to 1,570 MiB against 2,477 planned. Refit with
 `{"evaluatorMemory": {"baseMiB": ..., "perResidentMiB": ...}}`.
 
-The same plan sets the evaluator's V8 heap ceiling: the evaluator command is
-`node --max-old-space-size=<heapMiB> deploy/multitenant/entrypoint.js evaluator` with
-`heapMiB = ceil(heapHeadroom x memory request)` (`evaluatorMemory.heapHeadroom`, default 1.26, 1 to
-4). The default keeps the ceiling at or above 1.392 times the live heap at every resident count:
-1.392 is the largest measured working set over the V8 heap-used floor on the same ladder, and the
-floor's fit is `253.5 + 4.4809 x residents` MiB, so the headroom is at least 1.392 x 4.4809 / 4.97.
-Without the flag V8's default old-space limit, about 4 GB on the 64-bit Node 24 image, ends the
-process ("JavaScript heap out of memory", exit 139) below a larger request; that was measured on
-1,000 v2-history tenants at K=1 with the window levers off. The flag is in the command, never in
-`NODE_OPTIONS`: like the Compose private role environment, `roleEnv` refuses `NODE_OPTIONS`,
-`NODE_PATH`, `PATH`, `LD_PRELOAD` and `NS_ENV_FILE`. An authored evaluator request above the heap
-ceiling fails the `evaluator-statefulset` check; raise the model or the headroom instead. At 10,000
-tenants and K=8 the render plans 1,399 residents, an 8,437 MiB request and a 10,631 MiB heap ceiling
-per evaluator. The ceiling is not a container limit: an evaluator that grows towards it uses memory
-above its request.
+Every long-running Node role (api, evaluator, realtime, tenant-admin, admin, ui, socket-edge, vcpool) gets a memory limit of
+`ceil(1.75 x request)` and a V8 heap ceiling `--max-old-space-size = floor(0.75 x limit)` (1.3125 x the request), a node
+flag in its command, never `NODE_OPTIONS`: like the Compose private role environment, `roleEnv` refuses `NODE_OPTIONS`,
+`NODE_PATH`, `PATH`, `LD_PRELOAD` and `NS_ENV_FILE`. The heap derives from the limit, not from the node, so a role over its limit
+is OOM-killed and restarted alone while the node stays Ready. 1.3125 is above the 1.2541 the 2026-11-29 K ladder needs (the largest
+measured working set over the V8 heap-used floor, 1.392, over the floor's fit `253.5 + 4.4809 x residents`). An authored limit
+replaces the factor and the heap follows it; an authored limit below the request refuses to render. Checks `memory-limits` and
+`long-running-limits` (check/invariants.js) hold heap <= 0.75 x limit and limit >= request; one-shot Jobs are exempt. At 10,000 tenants
+and K=8 the render plans 1,399 residents, an 8,437 MiB request, a 14,765 MiB limit and an 11,073 MiB heap ceiling per evaluator.
+Realtime with no tier request uses `400 + 5.7 x busiest slice` (mean + 3 sd), rounded up to 100 MiB; nginx `80 + 0.064 x tenants`
+(limit 2 x); PostgreSQL's limit is 1.25 x its request.
+The api memory request is `245 + 0.148 x tenantCount` MiB on every api Pod, with a limit of 1.75 x it and a heap of 0.75 x the limit
+(`connectionBudget.api` in the inventory): each Pod caches a service for every tenant it meets
+(core `api-tenant-cache.js`), and the edge spreads every tenant over every Pod, so the roster sizes it, not
+the replica count. The line runs through two warmed points (n = 1 each): 7 api Pods at 8,990 tenants met in
+the 2026-12-04 10k rolling-restart run, working set 1,576 MiB mean after about 1 h of load (largest 1,712),
+and 2 Pods at 200 tenants in a 26 h soak, RSS 275 MiB. The cache fills over about an hour, as rarer routes
+reach each tenant; a route mix that builds every storage port for every tenant costs about 193 kB per tenant
+(lab), not 155. Requests: 1k 393Mi, 3k 689Mi, 5k 985Mi, 10k 1725Mi. Core caps the cache at 10,000 tenants per
+Pod (`NS_POOL_API_TENANT_CACHE_MAX`); above that it evicts. An authored `resources.api.requests.memory` wins.
 `PREDICTIONS_MAX_SIZE`, the single-site cap on each OpenAPS prediction curve an API v1 device
 status stores, is set with a `roleEnv.api` row (for example `{ "name": "PREDICTIONS_MAX_SIZE",
 "value": "48" }`). Every API replica gets it, and core gives every tenant that one value with the
@@ -562,7 +579,7 @@ CronJobs and wait for their Pods to end. `backup` refuses otherwise
 (`BACKUP_REQUIRES_STOPPED_DEPLOYMENT`). It snapshots the three claims as one unit, sets their
 contents to `Retain`, reads the PostgreSQL major version and data-checksum setting with a short
 read-only Pod, and writes the deployment Secrets (`ns-config-*`, `ns-credentials-*`,
-`ns-postgres-password`, `ns-ca`, `ns-vault-tls`, `ns-signing-secret`) and `manifest.json`
+`ns-postgres-password`, `ns-ca`, `ns-vault-tls`, `ns-signing-secret`; not `ns-vault-unseal`, which a restore re-derives) and `manifest.json`
 (commits, images, snapshot handles and sizes, file digests and the manifest's own digest) into a
 new 0700 directory. That directory is as sensitive as the deployment. The primer results are not
 part of a deployment backup.

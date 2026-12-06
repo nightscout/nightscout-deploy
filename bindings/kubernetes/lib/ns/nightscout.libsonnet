@@ -20,6 +20,9 @@
 // provision Job only reads its mounted credentials, and one apply converges. This file only names
 // the Secrets.
 {
+  // The Secret holding Vault's unseal key (the vault sidecar mounts it; the provision step vault-unseal-custody writes it).
+  unsealSecretName:: 'ns-vault-unseal',
+  custodyName:: 'vault-unseal-custody',
   defaults:: {
     namespace: 'nightscout-preview',
     // Deployment prefix of the plan (config.js layout()); PostgreSQL identities are <prefix>_<name>.
@@ -134,7 +137,7 @@
         requests: { cpu: '25m', memory: '32Mi', 'ephemeral-storage': '16Mi' },
         limits: { cpu: '500m', memory: '256Mi', 'ephemeral-storage': '128Mi' },
       }
-      for name in ['install-config', 'vault-agent', 'wait-stores', 'bootstrap', 'vault-kubernetes-auth', 'primer', 'api', 'realtime', 'evaluator', 'tenant-admin', 'admin', 'ui', 'postgres', 'nginx', 'vault', 'prometheus', 'postgres-exporter', 'vcpool', 'connector-entry', 'devicestatus-seal']
+      for name in ['install-config', 'vault-agent', 'wait-stores', 'bootstrap', 'vault-kubernetes-auth', 'primer', 'api', 'realtime', 'evaluator', 'tenant-admin', 'admin', 'ui', 'postgres', 'nginx', 'vault', 'prometheus', 'postgres-exporter', 'vcpool', 'connector-entry', 'devicestatus-seal', 'socket-edge', 'unseal', 'vault-unseal-custody']
     },
     storage: { mode: 'dynamic', postgres: '1Gi', vault: '256Mi', provisionState: '64Mi', primerResults: '64Mi', claims: {} },
   },
@@ -464,6 +467,13 @@
         metadata: meta('vault-bootstrap', 'vault'),
         spec: { publishNotReadyAddresses: true, selector: labels('vault'), ports: [{ name: 'vault', port: 8200, targetPort: 'vault' }] },
       },
+      // The unseal key, alone (DAY2-RESILIENCE): the unseal sidecar mounts it so a restarted or rescheduled Vault unseals
+      // itself with no operator step. The render creates the Secret with NO data, so `apply` never owns, and never clears, the
+      // key the provision step `vault-unseal-custody` patched into it (a client-side apply leaves fields the manifest does not
+      // name); the step's Role holds `get, patch` on this one name and no `create`. A cold backup does not carry it
+      // (scripts/cold-backup.js deploymentSecret): a restore re-derives it from provision-state. A key beside Vault suits the lab;
+      // production uses a KMS, transit or an HSM.
+      unsealSecret: { apiVersion: 'v1', kind: 'Secret', metadata: meta($.unsealSecretName, 'vault'), type: 'Opaque' },
       statefulset: {
         apiVersion: 'apps/v1',
         kind: 'StatefulSet',
@@ -477,9 +487,44 @@
             spec: {
               enableServiceLinks: false,
               serviceAccountName: 'vault',
+              // The Vault server reviews Agent tokens with its own service-account token; the unseal sidecar gets none
+              // (no token volume is mounted in it, so a compromised sidecar has no Kubernetes API identity).
+              automountServiceAccountToken: false,
               // The image runs as its vault user (uid 100, gid 1000) and chowns nothing, so a
               // block volume (fixture or existing claim) is writable only through its group.
               securityContext: { fsGroup: 1000, fsGroupChangePolicy: 'OnRootMismatch' },
+              initContainers: [{
+                // Native sidecar (restartPolicy Always): every 5 s, when Vault is initialized and sealed, unseal it from the
+                // key file. It logs `unsealed` once per unseal and `waiting for the unseal key` once per wait.
+                name: 'unseal',
+                image: c.images.vault,
+                restartPolicy: 'Always',
+                command: ['sh', '-c', |||
+                  waiting=0
+                  while true; do
+                    vault status >/dev/null 2>&1
+                    if [ "$?" -eq 2 ]; then
+                      if [ -s /run/ns-unseal/key ]; then
+                        waiting=0
+                        # `vault operator unseal` takes no stdin key (`-` is sent literally); sys/unseal reads it from the file.
+                        # The error text never carries the key.
+                        if out=$(vault write -f sys/unseal key=@/run/ns-unseal/key 2>&1 >/dev/null); then echo unsealed; else echo "unseal failed: $out"; fi
+                      elif [ "$waiting" -eq 0 ]; then
+                        waiting=1
+                        echo 'waiting for the unseal key'
+                      fi
+                    fi
+                    sleep 5
+                  done
+                |||],
+                env: [
+                  { name: 'VAULT_ADDR', value: 'https://127.0.0.1:8200' },
+                  { name: 'VAULT_CACERT', value: '/run/ns-ca/ca.crt' },
+                  { name: 'VAULT_TLS_SERVER_NAME', value: 'vault' },
+                ],
+                securityContext: { runAsUser: 100, runAsGroup: 1000, runAsNonRoot: true, readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } },
+                volumeMounts: [{ name: 'unseal', mountPath: '/run/ns-unseal', readOnly: true }, caMount],
+              }],
               containers: [{
                 name: 'vault',
                 image: c.images.vault,
@@ -495,6 +540,7 @@
                   { name: 'tls', mountPath: '/run/ns-tls', readOnly: true },
                   caMount,
                   { name: 'config', mountPath: '/vault/config', readOnly: true },
+                  { name: 'kube-api', mountPath: '/var/run/secrets/kubernetes.io/serviceaccount', readOnly: true },
                 ],
               }],
               volumes: [
@@ -503,6 +549,14 @@
                 { name: 'tls', secret: { secretName: 'ns-vault-tls', defaultMode: 292, items: [{ key: 'server.crt', path: 'server.crt' }, { key: 'server.key', path: 'server.key' }] } },
                 ca,
                 { name: 'config', configMap: { name: 'vault-config' } },
+                // 0440: readable through the pod's fsGroup by the sidecar's uid only.
+                { name: 'unseal', secret: { secretName: $.unsealSecretName, defaultMode: 288 } },
+                // The server's own service-account credential, mounted at the path Vault's Kubernetes auth reads.
+                { name: 'kube-api', projected: { defaultMode: 288, sources: [
+                  { serviceAccountToken: { path: 'token', expirationSeconds: 3600 } },
+                  { configMap: { name: 'kube-root-ca.crt', items: [{ key: 'ca.crt', path: 'ca.crt' }] } },
+                  { downwardAPI: { items: [{ path: 'namespace', fieldRef: { fieldPath: 'metadata.namespace' } }] } },
+                ] } },
               ],
             },
           },
@@ -745,7 +799,21 @@
         metadata: meta('provision-scripts', 'provision'),
         data: {
           'vault-kubernetes-auth.js': importstr '../../ops/vault-kubernetes-auth.js',
+          'vault-unseal-custody.js': importstr '../../ops/vault-unseal-custody.js',
         },
+      },
+      // The step vault-unseal-custody (below) is the only Kubernetes API client in the Job: its own ServiceAccount, and a Role
+      // that reads and patches the one Secret ns-vault-unseal by name. No create (RBAC cannot scope create by name), list or
+      // watch, so it cannot enumerate or read any other Secret in the namespace.
+      custodyServiceAccount: { apiVersion: 'v1', kind: 'ServiceAccount', metadata: meta($.custodyName, 'provision'), automountServiceAccountToken: false },
+      custodyRole: {
+        apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'Role', metadata: meta($.custodyName, 'provision'),
+        rules: [{ apiGroups: [''], resources: ['secrets'], resourceNames: [$.unsealSecretName], verbs: ['get', 'patch'] }],
+      },
+      custodyBinding: {
+        apiVersion: 'rbac.authorization.k8s.io/v1', kind: 'RoleBinding', metadata: meta($.custodyName, 'provision'),
+        roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: $.custodyName },
+        subjects: [{ kind: 'ServiceAccount', name: $.custodyName, namespace: ns }],
       },
       // Explicit provisioning, separate from serving startup: wait for PostgreSQL, create the roles,
       // schemas and Vault tokens from the seeded credentials, then configure Vault Kubernetes auth.
@@ -762,6 +830,8 @@
             metadata: { labels: labels('provision') },
             spec: {
               restartPolicy: 'Never',
+              // Only the step vault-unseal-custody mounts a Kubernetes API credential (the `kube-api` volume below).
+              serviceAccountName: $.custodyName,
               automountServiceAccountToken: false,
               enableServiceLinks: false,
               securityContext: podSecurity,
@@ -824,6 +894,16 @@
                 ] + [
                   { name: 'NS_STORAGE_KEYS_NAMESPACE', value: c.storageKeysNamespace },
                 ]),
+                // After bootstrap has initialized and unsealed Vault: copy the unseal key, alone, from the Job's state into the Secret
+                // the vault sidecar mounts (ops/vault-unseal-custody.js). The cluster's CA replaces the demo CA for this step only.
+                step('vault-unseal-custody', ['node', '/run/ns-overlay/vault-unseal-custody.js'], [
+                  { name: 'NS_UNSEAL_NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } },
+                  { name: 'NS_UNSEAL_OBJECT', value: $.unsealSecretName },
+                  { name: 'NS_UNSEAL_TOKEN_FILE', value: '/run/ns-kube/token' },
+                ]) + {
+                  env: [e for e in super.env if e.name != 'NODE_EXTRA_CA_CERTS'] + [{ name: 'NODE_EXTRA_CA_CERTS', value: '/run/ns-kube/ca.crt' }],
+                  volumeMounts: [m for m in super.volumeMounts if m.name != 'ns-ca'] + [{ name: 'kube-api', mountPath: '/run/ns-kube', readOnly: true }],
+                },
               ],
               containers: [
                 step('vault-kubernetes-auth', ['node', '/run/ns-overlay/vault-kubernetes-auth.js', 'provision'], [
@@ -846,6 +926,11 @@
                 { name: 'credentials-migration', secret: { secretName: 'ns-credentials-migration', defaultMode: 288, optional: true } },
                 ca,
                 { name: 'scripts', configMap: { name: 'provision-scripts' } },
+                // The custody step's Kubernetes API credential: this ServiceAccount's token and the cluster CA.
+                { name: 'kube-api', projected: { defaultMode: 256, sources: [
+                  { serviceAccountToken: { path: 'token', expirationSeconds: 3600 } },
+                  { configMap: { name: 'kube-root-ca.crt', items: [{ key: 'ca.crt', path: 'ca.crt' }] } },
+                ] } },
                 tmp,
               ],
             },
@@ -931,11 +1016,15 @@
     local plan = budget.plan(c);
     // Planned requests: the evaluator from its owned tenants, PostgreSQL from max_connections.
     // A 1k or 3k tier's roleRequests (per-slice use at the ruled K) replace the typical request; authored
-    // resources still win. The evaluator's memory stays the residentMax plan.
+    // resources still win. The evaluator's memory stays the residentMax plan; api's follows the roster.
     local tier = $.postgresSizing(c);
     local roleRequests = if tier == null then {} else tier.roleRequests;
     local typical = std.mergePatch(import 'typical-requests.json', roleRequests) + {
       evaluator+: { memory: budget.quantity(plan.evaluator.memoryRequestMiB) },
+      api+: { memory: budget.quantity(plan.api.memoryRequestMiB) },
+      // realtime: the tier's request, else the busiest-slice line; edge: the line through the measured tiers (connection-budget.libsonnet).
+      realtime+: { memory: budget.quantity(plan.realtime.memoryRequestMiB) },
+      nginx+: { memory: budget.quantity(plan.edge.memoryRequestMiB) },
       postgres+: { memory: budget.quantity(budget.mib(super.memory) + plan.postgresMemoryMiB) },
     };
     assert std.member(['limits-v1', 'requests-v1'], c.resourceAccounting) : 'unknown resource accounting';
@@ -961,6 +1050,10 @@
     local stateVolume(key, name) =
       if c.storage.mode == 'disposable' then { name: name, emptyDir: { sizeLimit: c.storage[key] } }
       else { name: name, persistentVolumeClaim: { claimName: c.storage.claims[key] } };
+    // The node command with its V8 heap ceiling (never NODE_OPTIONS, which the private role environment refuses): the flag is
+    // heapShareOfLimit x the container's memory limit.
+    local heapCommand(command, limitMiB) =
+      ['node', '--max-old-space-size=' + std.toString(budget.heapFor(limitMiB))] + [a for a in command[1:] if !std.startsWith(a, '--max-old-space-size=')];
     local decorate(v) =
       if std.isArray(v) then [decorate(x) for x in v]
       else if !std.isObject(v) then v
@@ -971,16 +1064,43 @@
           local name = v.metadata.name;
           // A CronJob's Pod template is its Job template's.
           local spec = if v.kind == 'CronJob' then v.spec.jobTemplate.spec.template.spec else v.spec.template.spec;
-          local resources(name) =
-            local selected = c.resources[name];
-            local authored = std.objectHas(overrides, 'resources') && std.objectHas(overrides.resources, name) && std.objectHas(overrides.resources[name], 'limits');
-            if c.resourceAccounting == 'requests-v1' then
-              { requests: std.mergePatch(if name == 'postgres' then sizedPostgres else typical[name],
-                    if std.objectHas(overrides, 'resources') && std.objectHas(overrides.resources, name)
-                    then std.get(overrides.resources[name], 'requests', {}) else {}) } +
-              (if authored && overrides.resources[name].limits != null then { limits: overrides.resources[name].limits } else {})
-            else selected;
-          local containers(key) = [x + { resources: resources(x.name) } for x in spec[key]];
+          local workload = name;
+          local authoredOf(rk) = if std.objectHas(overrides, 'resources') && std.objectHas(overrides.resources, rk) then overrides.resources[rk] else {};
+          // Every long-running Node role (a Deployment or StatefulSet container running `node` from the application image) gets a
+          // memory limit of memoryLimitFactor x its request and a V8 heap ceiling of heapShareOfLimit x that limit
+          // (connection-budget.libsonnet): the heap derives from the limit, never from the node, so a role over its limit is
+          // restarted alone. An authored limit replaces the factor, the heap follows it, and a limit below the request refuses.
+          local isNodeRole(x, key) = key == 'containers' && std.member(['Deployment', 'StatefulSet'], v.kind) && std.objectHas(x, 'command') &&
+                                     std.length(x.command) > 0 && x.command[0] == 'node' && x.image == c.images.app;
+          local shape(x, key) =
+            // socket-edge runs the ui container name: its own request key, falling back to an authored `ui`.
+            local rk = if workload == 'socket-edge' && x.name == 'ui' then 'socket-edge' else x.name;
+            local authored = if rk == 'socket-edge' && !(std.objectHas(overrides, 'resources') && std.objectHas(overrides.resources, rk)) then authoredOf('ui') else authoredOf(rk);
+            local optOut = std.objectHas(authored, 'limits') && authored.limits == null;
+            local node = isNodeRole(x, key);
+            if c.resourceAccounting != 'requests-v1' then
+              local selected = c.resources[x.name];
+              local limitMiB = if std.objectHas(selected, 'limits') && std.objectHas(selected.limits, 'memory') then budget.mib(selected.limits.memory) else null;
+              local requestMiB = budget.mib(selected.requests.memory);
+              x + { resources: selected } + (if node then { command: heapCommand(x.command, if limitMiB != null then limitMiB else budget.limitFor(requestMiB)) } else {})
+            else
+              local requests = std.mergePatch(if rk == 'postgres' then sizedPostgres else typical[rk], std.get(authored, 'requests', {}));
+              local requestMiB = budget.mib(requests.memory);
+              local authoredLimits = if std.objectHas(authored, 'limits') && authored.limits != null then authored.limits else {};
+              local ruleMiB = if node then budget.limitFor(requestMiB)
+                              else if rk == 'nginx' then std.ceil(plan.edge.limitMiB / plan.edge.memoryRequestMiB * requestMiB)
+                              else if rk == 'vault' then std.max(plan.memoryRule.vaultLimitMiB, requestMiB)
+                              else if rk == 'unseal' then std.max(plan.memoryRule.unsealLimitMiB, requestMiB)
+                              else if rk == 'postgres' then std.ceil(plan.memoryRule.postgresLimitFactor * requestMiB)
+                              else null;
+              local memoryLimit = if std.objectHas(authoredLimits, 'memory') then authoredLimits.memory
+                                  else if optOut || ruleMiB == null then null else budget.quantity(ruleMiB);
+              assert memoryLimit == null || budget.mib(memoryLimit) >= requestMiB :
+                'resources.' + rk + '.limits.memory ' + memoryLimit + ' is below its memory request ' + requests.memory + ' (a limit must be at least the request)';
+              local limits = authoredLimits + (if memoryLimit == null then {} else { memory: memoryLimit });
+              x + { resources: { requests: requests } + (if std.length(std.objectFields(limits)) > 0 then { limits: limits } else {}) } +
+              (if node then { command: heapCommand(x.command, if memoryLimit != null then budget.mib(memoryLimit) else ruleMiB) } else {});
+          local containers(key) = [shape(x, key) for x in spec[key]];
           // placementByWorkload is keyed by role: the sliced StatefulSets are named evaluator-k<K>, realtime-k<K>.
           local placeKey = if v.kind == 'StatefulSet' && std.member(['evaluator', 'realtime'], std.get(v.metadata.labels, 'app.kubernetes.io/component', '')) then v.metadata.labels['app.kubernetes.io/component'] else name;
           local placement = if name == 'postgres' && c.postgresNode != null then $.postgresPlacement(c)

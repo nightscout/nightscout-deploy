@@ -73,6 +73,31 @@ share kept in the private state directory; in a real deployment it is whatever c
 and if nobody who holds it can be reached, the deployment stays down. Rehearse that reachability.
 Once unsealed, service resumes without restarting a role.
 
+### Kubernetes binding
+
+Vault unseals itself after any restart, eviction or reschedule, with no operator step. The Vault Pod has
+an `unseal` sidecar that, every 5 seconds, unseals an initialized and sealed Vault from the one key held
+in Secret `ns-vault-unseal`. The provision Job's step `vault-unseal-custody` copies that key from
+`provision-state` into the Secret on every apply and restore, so an existing deployment gains it with
+its next apply.
+
+How it shows: the sidecar log (`kubectl logs vault-0 -c unseal`) prints `unsealed` once per unseal, and
+`vault status` reports `Sealed false` within about 10 seconds of the Pod becoming ready. Until then
+requests that need a tenant's Transit key are refused as retryable, as above.
+
+If it does not unseal:
+
+1. The sidecar logs `waiting for the unseal key`: the Secret is empty. Run provision again (re-apply the
+   environment); never initialize Vault again.
+2. The sidecar is silent and Vault stays sealed: the key does not match the data on the Vault claim
+   (for example after restoring one without the other). Restore `provision-state` and the Vault claim
+   from the same cold backup ([backup-and-restore.md](backup-and-restore.md)) and re-apply.
+3. A cold backup does not carry `ns-vault-unseal`; a restore re-derives it from `provision-state`.
+
+A key beside Vault suits the lab: whoever can read the namespace's Secrets, a node or etcd can unseal
+Vault. Production holds the unseal root of trust outside the cluster: a cloud KMS, a transit Vault, or an
+HSM (HSM auto-unseal needs Vault Enterprise).
+
 ## Replacing the host
 
 There is no procedure that moves a running deployment. Replacement is: a cold backup exists; the new

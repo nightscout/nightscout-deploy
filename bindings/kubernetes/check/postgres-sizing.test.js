@@ -163,7 +163,7 @@ test('/dev/shm follows maintenance_work_mem (any PostgreSQL unit) times the main
 // application nodes. An authored slices value or evaluatorTenantsPerSlice wins.
 test('tier K defaults and per-slice requests: 1k 2/5, 3k 6/13, 5k 9/21, 10k 17/42; authored slices and evaluatorTenantsPerSlice win', () => {
   const env = (spec, role, name) => spec.containers.find(c => c.name === role).env.find(row => row.name === name);
-  for (const [name, tenantCount, ek, rk, rtCpu, rtMem, evCpu] of [['1k', 1000, 2, 5, '210m', '1800Mi', '520m'], ['3k', 3000, 6, 13, '245m', '2000Mi', '520m'], ['5k', 5000, 9, 21, '250m', '2100Mi', '580m'], ['10k', 10000, 17, 42, '250m', '2100Mi', '615m']]) {
+  for (const [name, tenantCount, ek, rk, rtCpu, rtMem, evCpu, apiMem] of [['1k', 1000, 2, 5, '210m', '1800Mi', '520m', '393Mi'], ['3k', 3000, 6, 13, '245m', '2000Mi', '520m', '689Mi'], ['5k', 5000, 9, 21, '250m', '2100Mi', '580m', '985Mi'], ['10k', 10000, 17, 42, '250m', '2100Mi', '615m', '1725Mi']]) {
     const r = render({ postgresSizing: name, tenantCount, storage: { mode: 'dynamic' }, profile: 'standard' });
     assert.equal(r.status, 0, r.error);
     assert.deepEqual(r.value.inventoryOut.slices, { evaluator: ek, realtime: rk }, name);
@@ -186,12 +186,28 @@ test('tier K defaults and per-slice requests: 1k 2/5, 3k 6/13, 5k 9/21, 10k 17/4
     const rtc = rt.spec.template.spec.containers.find(c => c.name === 'realtime'), evc = ev.spec.template.spec.containers.find(c => c.name === 'evaluator');
     assert.deepEqual([rtc.resources.requests.cpu, rtc.resources.requests.memory], [rtCpu, rtMem]);
     assert.equal(evc.resources.requests.cpu, evCpu);
-    assert.equal(rtc.resources.limits, undefined); assert.equal(evc.resources.limits, undefined);
+    // Limit 1.75 x request and heap 0.75 x limit on every long-running Node role (DAY2-RESILIENCE); the CPU is never limited.
+    const mib = q => Number(q.slice(0, -2)), heapOf = c => Number(c.command[1].split('=')[1]);
+    for (const c of [rtc, evc]) {
+      assert.equal(c.resources.limits.memory, Math.ceil(1.75 * mib(c.resources.requests.memory)) + 'Mi', name + ' ' + c.name + ' limit');
+      assert.equal(heapOf(c), Math.floor(0.75 * mib(c.resources.limits.memory)), name + ' ' + c.name + ' heap');
+      assert.equal(c.resources.limits.cpu, undefined);
+    }
+    // api memory = 245 + 0.148 MiB x tenantCount, every api Pod (API-MEMORY-SIZING, unchanged until the requalification); limit and heap by the same rule.
+    const apic = r.value.components.api.deployment.spec.template.spec.containers.find(c => c.name === 'api');
+    assert.equal(apic.resources.requests.memory, apiMem, name + ' api memory');
+    assert.equal(apic.resources.limits.memory, Math.ceil(1.75 * mib(apiMem)) + 'Mi');
+    assert.equal(heapOf(apic), Math.floor(0.75 * mib(apic.resources.limits.memory)));
     const authored = render({ postgresSizing: name, tenantCount, slices: { realtime: 1, evaluator: 1 }, resources: { realtime: { requests: { memory: '3Gi' } } } });
     assert.equal(authored.status, 0, authored.error);
     assert.deepEqual(authored.value.inventoryOut.slices, { evaluator: 1, realtime: 1 });
     const authoredRt = authored.value.components.realtime.statefulset.spec.template.spec.containers.find(c => c.name === 'realtime');
     assert.deepEqual([authoredRt.resources.requests.cpu, authoredRt.resources.requests.memory], [rtCpu, '3Gi'], 'authored resources win per field');
+    assert.equal(authoredRt.resources.limits.memory, '5376Mi', 'the limit follows the authored request: 1.75 x 3072');
+    assert.equal(heapOf(authoredRt), 4032);
+    const authoredApi = render({ postgresSizing: name, tenantCount, resources: { api: { requests: { memory: '1408Mi' } } } });
+    assert.equal(authoredApi.status, 0, authoredApi.error);
+    assert.equal(authoredApi.value.components.api.deployment.spec.template.spec.containers.find(c => c.name === 'api').resources.requests.memory, '1408Mi', 'an authored api request wins');
     const target = render({ postgresSizing: name, tenantCount, evaluatorTenantsPerSlice: tenantCount });
     assert.equal(target.status, 0, target.error);
     assert.deepEqual(target.value.inventoryOut.slices, { evaluator: 1, realtime: rk });
