@@ -68,6 +68,7 @@ test('the provision Job mounts the seal credentials in its bootstrap container o
   assert.deepEqual(bootstrap.volumeMounts.find(v => v.name === 'credentials-seal'), { name: 'credentials-seal', mountPath: '/run/ns-credentials/seal', readOnly: true });
   assert.equal(provision.volumes.find(v => v.name === 'credentials-seal').secret.secretName, 'ns-credentials-seal');
   for (const w of all.filter(m => ['Deployment', 'StatefulSet'].includes(m.kind))) {
-    assert.ok(!JSON.stringify(w.spec.template.spec).includes('seal'), w.metadata.name);
+    // (not the vault Pod's `unseal` sidecar, which is Vault's own unseal key and has no relation to the device-status seal)
+    assert.ok(!/(?<!un)seal/.test(JSON.stringify(w.spec.template.spec)), w.metadata.name);
   }
 });

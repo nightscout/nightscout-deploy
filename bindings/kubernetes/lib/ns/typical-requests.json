@@ -1,7 +1,7 @@
 {
   "admin": {
     "cpu": "152m",
-    "memory": "73Mi",
+    "memory": "128Mi",
     "ephemeral-storage": "16Mi"
   },
   "api": {
@@ -66,32 +66,42 @@
   },
   "prometheus": {
     "cpu": "100m",
-    "memory": "256Mi",
+    "memory": "320Mi",
     "ephemeral-storage": "1Gi"
   },
   "realtime": {
     "cpu": "143m",
-    "memory": "81Mi",
+    "memory": "500Mi",
+    "ephemeral-storage": "16Mi"
+  },
+  "socket-edge": {
+    "cpu": "145m",
+    "memory": "128Mi",
     "ephemeral-storage": "16Mi"
   },
   "tenant-admin": {
     "cpu": "105m",
-    "memory": "43Mi",
+    "memory": "96Mi",
     "ephemeral-storage": "16Mi"
   },
   "ui": {
     "cpu": "145m",
-    "memory": "26Mi",
+    "memory": "32Mi",
+    "ephemeral-storage": "16Mi"
+  },
+  "unseal": {
+    "cpu": "5m",
+    "memory": "16Mi",
     "ephemeral-storage": "16Mi"
   },
   "vault": {
     "cpu": "13m",
-    "memory": "106Mi",
+    "memory": "128Mi",
     "ephemeral-storage": "16Mi"
   },
   "vault-agent": {
     "cpu": "1m",
-    "memory": "26Mi",
+    "memory": "32Mi",
     "ephemeral-storage": "16Mi"
   },
   "vault-kubernetes-auth": {
@@ -99,9 +109,14 @@
     "memory": "128Mi",
     "ephemeral-storage": "16Mi"
   },
+  "vault-unseal-custody": {
+    "cpu": "25m",
+    "memory": "64Mi",
+    "ephemeral-storage": "16Mi"
+  },
   "vcpool": {
     "cpu": "50m",
-    "memory": "128Mi",
+    "memory": "256Mi",
     "ephemeral-storage": "16Mi"
   },
   "wait-for-jobs": {

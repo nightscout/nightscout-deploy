@@ -7,7 +7,7 @@ function evalPlan(c){
     fs.mkdirSync(path.join(dir,'environments/test'),{recursive:true});
     fs.writeFileSync(path.join(dir,'jsonnetfile.json'),'{"version":1,"dependencies":[],"legacyImports":true}');
     fs.copyFileSync(path.join(root,'environments/synthetic/spec.json'),path.join(dir,'environments/test/spec.json'));
-    fs.writeFileSync(path.join(dir,'environments/test/main.jsonnet'),`local p=(import ${JSON.stringify(path.join(root,'lib/ns/connection-budget.libsonnet'))}).plan(${JSON.stringify(c)});p.evaluator+{command:p.evaluatorCommand}`);
+    fs.writeFileSync(path.join(dir,'environments/test/main.jsonnet'),`local p=(import ${JSON.stringify(path.join(root,'lib/ns/connection-budget.libsonnet'))}).plan(${JSON.stringify(c)});p.evaluator`);
     const r=spawnSync('tk',['eval','environments/test'],{cwd:dir,encoding:'utf8'});assert.equal(r.status,0,r.stderr);return JSON.parse(r.stdout);
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 }
@@ -31,12 +31,13 @@ test('request defaults and authored overrides reach the rendered container', () 
   // Memory is planned from max_connections and the memory-backed /dev/shm (default render: two api
   // replicas plus one surge Pod, budget 238).
   const planned = { ...profile.postgres, memory: '1352Mi' };
-  assert.deepEqual(postgres.resources, { requests: planned });
+  // Limit 1.25 x request: an OOM kill of PostgreSQL is a full outage, so it stays well above the request (DAY2-RESILIENCE).
+  assert.deepEqual(postgres.resources, { requests: planned, limits: { memory: '1690Mi' } });
   assert.equal(pod.nodeName, undefined);
   const tuned = render({ resources: { postgres: { requests: { cpu: '42m' } } } });
   assert.equal(tuned.status, 0, tuned.error);
   const actual = tuned.value.postgres.statefulset.spec.template.spec.containers.find(actor => actor.name === 'postgres');
-  assert.deepEqual(actual.resources, { requests: { ...planned, cpu: '42m' } });
+  assert.deepEqual(actual.resources, { requests: { ...planned, cpu: '42m' }, limits: { memory: '1690Mi' } });
   const authored = render({ resources: { postgres: { requests: { memory: '1Gi' } } } });
   assert.equal(authored.value.postgres.statefulset.spec.template.spec.containers.find(actor => actor.name === 'postgres').resources.requests.memory, '1Gi');
 });
@@ -94,7 +95,8 @@ test('evaluator K=9,16,20,32 with realtime K=8: max_connections is the budget, w
     assert.equal(r.value.components.realtime.statefulset.spec.replicas, 8);
     const pg = r.value.postgres.statefulset.spec.template.spec.containers.find(c => c.name === 'postgres');
     const evaluator = roleContainer(r.value, 'evaluator');
-    assert.equal(evaluator.resources.limits, undefined, 'requests only, no limit');
+    assert.equal(mib(evaluator.resources.limits.memory), Math.ceil(1.75 * mib(evaluator.resources.requests.memory)), 'limit 1.75 x request');
+    assert.equal(heapOf(evaluator), Math.floor(0.75 * mib(evaluator.resources.limits.memory)), 'heap 0.75 x limit');
     assert.ok(heapOf(evaluator) >= mib(evaluator.resources.requests.memory), 'heap ceiling at or above the request');
     for (const label of ['a', 'b', 'c']) assert.equal(shortfall(r, roster(10000, label), ke), 0, `10000/${ke}/${label}`);
     table.push([ke, budget, residentOf(r), evaluator.resources.requests.memory, heapOf(evaluator), pg.resources.requests.memory]);
@@ -104,10 +106,10 @@ test('evaluator K=9,16,20,32 with realtime K=8: max_connections is the budget, w
     assert.match(under.error, new RegExp('below the connection budget ' + budget));
   }
   assert.deepEqual(table, [
-    [9, 594, 1253, '7711Mi', 9716, '2064Mi'],
-    [16, 783, 734, '5131Mi', 6466, '2442Mi'],
-    [20, 891, 599, '4461Mi', 5621, '2658Mi'],
-    [32, 1215, 391, '3427Mi', 4319, '3306Mi'],
+    [9, 594, 1253, '7711Mi', 10121, '2064Mi'],
+    [16, 783, 734, '5131Mi', 6735, '2442Mi'],
+    [20, 891, 599, '4461Mi', 5855, '2658Mi'],
+    [32, 1215, 391, '3427Mi', 4498, '3306Mi'],
   ]);
   // K above the old bound of 32 renders (C5(6), 2026-12-04: K follows the inputs; check/k-follows-render.test.js).
   assert.equal(render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 33, realtime: 8 } }).status, 0);
@@ -126,7 +128,7 @@ test('PostgreSQL has a memory-backed /dev/shm of 1 GiB and its memory request in
     // A memory-backed volume is charged to the Pod, so the request holds the whole volume.
     const max = Number(pgArgs(r.value).find(a => a.startsWith('max_connections=')).split('=')[1]);
     assert.equal(mib(postgres.resources.requests.memory), mib(profile.postgres.memory) + 2 * (max - 140) + mib(volumes[0].emptyDir.sizeLimit));
-    assert.equal(postgres.resources.limits, undefined, 'requests only, no limit');
+    assert.equal(postgres.resources.limits.memory, Math.ceil(1.25 * mib(postgres.resources.requests.memory)) + 'Mi', 'limit 1.25 x request');
   }
 });
 
@@ -197,8 +199,8 @@ test('evaluator memory request and resident limit bound the busiest slice, not t
     if (k === 1) assert.equal(bound, tenants, 'K=1 owns every tenant');
     const request = Math.ceil(1483 + 4.97 * bound);
     assert.equal(evaluator.resources.requests.memory, request + 'Mi');
-    assert.equal(evaluator.resources.limits, undefined, 'requests only, no limit');
-    assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=' + Math.ceil(1.26 * request), 'deploy/multitenant/entrypoint.js', 'evaluator']);
+    assert.equal(evaluator.resources.limits.memory, Math.ceil(1.75 * request) + 'Mi');
+    assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=' + Math.floor(0.75 * Math.ceil(1.75 * request)), 'deploy/multitenant/entrypoint.js', 'evaluator']);
     // Occupancy: hash-owned rosters (any ids) fit the rendered limit.
     for (const label of ['a', 'b', 'c']) assert.equal(shortfall(r, roster(tenants, label), k), 0, `${tenants}/${k}/${label}`);
   }
@@ -215,11 +217,11 @@ test('evaluator memory request and resident limit bound the busiest slice, not t
   const refit = render({ tenantCount: 10000, slices: { evaluator: 8, realtime: 8 }, evaluatorMemory: { baseMiB: 210, perResidentMiB: 1.2 } });
   assert.equal(refit.status, 0, refit.error);
   assert.equal(roleContainer(refit.value, 'evaluator').resources.requests.memory, Math.ceil(210 + 1.2 * 1399) + 'Mi');
-  assert.equal(heapOf(roleContainer(refit.value, 'evaluator')), Math.ceil(1.26 * Math.ceil(210 + 1.2 * 1399)), 'the heap ceiling follows a refit request');
+  assert.equal(heapOf(roleContainer(refit.value, 'evaluator')), Math.floor(0.75 * Math.ceil(1.75 * Math.ceil(210 + 1.2 * 1399))), 'the heap ceiling follows a refit request');
   // An operator roleEnv value replaces the rendered resident limit, never duplicates it.
   const pinned = render({ tenantCount: 1000, roleEnv: { evaluator: [{ name: 'NS_EVALUATOR_RESIDENT_MAX', value: '256' }] } });
   assert.deepEqual(envOf(roleContainer(pinned.value, 'evaluator'), 'NS_EVALUATOR_RESIDENT_MAX'), ['256']);
-  for (const evaluatorMemory of [{ baseMiB: 0 }, { perResidentMiB: -1 }, { heapHeadroom: 0.9 }, { heapHeadroom: 5 }]) {
+  for (const evaluatorMemory of [{ baseMiB: 0 }, { perResidentMiB: -1 }]) {
     const bad = render({ evaluatorMemory });
     assert.notEqual(bad.status, 0);
     assert.match(bad.error, /evaluatorMemory/);
@@ -236,16 +238,16 @@ const heapOf = container => {
 // heap ceiling (Mark-Compact 4,049.5 -> 4,022.6 MB, "JavaScript heap out of memory", exit 139) with no
 // --max-old-space-size and a 2,045 Mi request. The planned ceiling must sit above the request.
 const DEFAULT_V8_HEAP_MB = 4050;
-test('evaluator V8 heap ceiling: 10k tenants at K=8 sits above the request and the default ceiling', () => {
+test('evaluator V8 heap ceiling: 10k tenants at K=8 is 0.75 x its limit, above the request and the default ceiling', () => {
   const r = render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 8, realtime: 8 } });
   assert.equal(r.status, 0, r.error);
   const evaluator = roleContainer(r.value, 'evaluator');
   assert.equal(residentOf(r), 1399);
   assert.equal(evaluator.resources.requests.memory, '8437Mi', 'ceil(1483 + 4.97 x 1399)');
-  assert.equal(heapOf(evaluator), 10631, 'ceil(1.26 x 8437)');
-  assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=10631', 'deploy/multitenant/entrypoint.js', 'evaluator'], 'a node flag, entrypoint run directly');
+  assert.equal(evaluator.resources.limits.memory, '14765Mi', 'ceil(1.75 x 8437)');
+  assert.equal(heapOf(evaluator), 11073, 'floor(0.75 x 14765)');
+  assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=11073', 'deploy/multitenant/entrypoint.js', 'evaluator'], 'a node flag, entrypoint run directly');
   assert.ok(heapOf(evaluator) > mib(evaluator.resources.requests.memory) && heapOf(evaluator) > DEFAULT_V8_HEAP_MB);
-  assert.equal(evaluator.resources.limits, undefined, 'requests only, no limit');
   assert.ok(!envOf(evaluator, 'NODE_OPTIONS').length, 'no NODE_OPTIONS');
 });
 
@@ -265,8 +267,9 @@ test('evaluator memory defaults are typical use on the K ladder and the heap cei
   const growth = Math.max(...ladder.map(([, ws, floor]) => ws / floor));
   assert.ok(Math.abs(growth - 1.392) < 0.001, 'largest measured working set over heap-used floor');
   const heapGreen = (base, slope, headroom) => ladder.every(([residents, , floor]) => Math.ceil(headroom * model(base, slope, residents)) >= growth * floor);
-  const defaults = evalPlan({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 8, realtime: 8 } });
+  const defaults = { ...evalPlan({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 8, realtime: 8 } }), heapHeadroom: 1.75 * 0.75 };
   for (const [residents, ws] of ladder) assert.ok(Math.abs(model(defaults.baseMiB, defaults.perResidentMiB, residents) - ws) <= 100, residents + ' residents: ' + ws + ' MiB');
+  // The heap is 0.75 x the 1.75 x limit = 1.3125 x the request (DAY2-RESILIENCE), above the 1.2541 the growth needs.
   assert.ok(heapGreen(defaults.baseMiB, defaults.perResidentMiB, defaults.heapHeadroom), 'the heap ceiling holds the measured growth over every live set');
   // At every resident count, not only the measured ones: heap-used floor fit 253.5 + 4.4809 x residents.
   assert.ok(growth * 253.5 <= defaults.heapHeadroom * defaults.baseMiB && growth * 4.4809 <= defaults.heapHeadroom * defaults.perResidentMiB, 'heapHeadroom >= 1.392 x 4.4809 / perResidentMiB');
@@ -283,16 +286,16 @@ test('evaluator V8 heap ceiling: 10k tenants at K=20 (realtime K=8) renders its 
   assert.equal(r.value.components.evaluator.statefulset.spec.replicas, 20);
   assert.equal(residentOf(r), 599);
   assert.equal(evaluator.resources.requests.memory, '4461Mi', 'ceil(1483 + 4.97 x 599)');
-  assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=5621', 'deploy/multitenant/entrypoint.js', 'evaluator']);
-  assert.equal(evaluator.resources.limits, undefined, 'requests only, no limit');
+  assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=5855', 'deploy/multitenant/entrypoint.js', 'evaluator']);
+  assert.equal(evaluator.resources.limits.memory, '7807Mi', 'ceil(1.75 x 4461)');
   // K follows the inputs (C5(6), 2026-12-04): realtime K 42 and 43 render; core's slice limit is check/k-follows-render.test.js.
   for (const rk of [42, 43]) assert.equal(render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 20, realtime: rk } }).status, 0, 'realtime K=' + rk + ' renders');
   // The memory plan alone (connection-budget.libsonnet) agrees with the render.
   const plan = evalPlan({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 20, realtime: 8 } });
   assert.equal(plan.residentMax, 599);
   assert.equal(plan.memoryRequestMiB, 4461, 'ceil(1483 + 4.97 x 599)');
-  assert.equal(plan.heapMiB, 5621, 'ceil(1.26 x 4461)');
-  assert.deepEqual(plan.command, ['node', '--max-old-space-size=5621', 'deploy/multitenant/entrypoint.js', 'evaluator']);
+  assert.equal(plan.limitMiB, 7807, 'ceil(1.75 x 4461)');
+  assert.equal(plan.heapMiB, 5855, 'floor(0.75 x 7807)');
 });
 
 test('roleEnv cannot set NODE_OPTIONS or the other names the Compose role environment refuses', () => {
@@ -352,11 +355,19 @@ test('only the lab client argument changes between ten and ten thousand tenants'
     const evaluator = roleContainer(manifests, 'evaluator');
     evaluator.env.find(row => row.name === 'NS_EVALUATOR_RESIDENT_MAX').value = '';
     evaluator.resources.requests.memory = '';
+    evaluator.resources.limits.memory = '';
     evaluator.command = evaluator.command.filter(arg => !arg.startsWith('--max-old-space-size='));
     // api memory follows the roster (every api Pod caches every tenant it meets): 245 + 0.148 MiB per tenant.
     const api = roleContainer(manifests, 'api');
     assert.equal(api.resources.requests.memory, expectedCount === 10 ? '247Mi' : '1725Mi');
     api.resources.requests.memory = '';
+    api.resources.limits.memory = '';
+    api.command = api.command.filter(arg => !arg.startsWith('--max-old-space-size='));
+    // realtime's busiest slice (no tier) and the nginx edge follow the tenant count too.
+    const realtime = roleContainer(manifests, 'realtime');
+    realtime.resources = {}; realtime.command = realtime.command.filter(arg => !arg.startsWith('--max-old-space-size='));
+    const nginx = manifests.edge.deployment.spec.template.spec.containers[0];
+    nginx.resources = {};
     // The namespace quota sums the requests, so its memory total moves with the evaluator and api requests.
     for (const object of Object.values(manifests.budget)) if (object?.spec?.hard?.['requests.memory']) object.spec.hard['requests.memory'] = '';
     assert.ok(!manifests.verification, 'no verification Job');
@@ -368,16 +379,20 @@ test('only the lab client argument changes between ten and ten thousand tenants'
 test('fixture requests admit optional per-role limits and claim-backed primer results', () => {
   const fixture = render({});
   assert.equal(fixture.status, 0, fixture.error);
+  // Only the long-running roles carry a limit, memory only (DAY2-RESILIENCE): never a CPU limit, never on a Job step or a sidecar not named below.
+  const limited = new Set();
   for (const workload of Object.values(fixture.value)) {
     for (const object of Object.values(workload)) {
       const spec = object?.spec?.template?.spec;
       if (!spec) continue;
       for (const actor of [...(spec.initContainers || []), ...spec.containers]) {
         assert.ok(actor.resources.requests.cpu && actor.resources.requests.memory, actor.name);
-        assert.equal(actor.resources.limits, undefined, actor.name);
+        if (actor.resources.limits) { limited.add(actor.name); assert.deepEqual(Object.keys(actor.resources.limits), ['memory'], actor.name); }
       }
     }
   }
+  // (This walk reaches the stores, admin, ui, edge, provision and primer; the role workloads under `components` are checked with their heap flags.)
+  assert.deepEqual([...limited].sort(), ['admin', 'nginx', 'postgres', 'ui', 'unseal', 'vault']);
   const primer = fixture.value.primer.job.spec.template.spec;
   const state = primer.volumes.find(v => v.name === 'client-state');
   // Disposable storage keeps the results on the Pod's disk unless a claim is named.

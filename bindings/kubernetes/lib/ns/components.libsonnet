@@ -44,7 +44,7 @@
     local e = c.slices.evaluator;
     assert std.length([r for r in std.objectFields(c.roleEnv) if !std.member(std.objectFields($.ports), r)]) == 0 : 'roleEnv names an unknown role';
     // The Compose private role environment refuses these names (service-environment.js); so does this
-    // binding. The evaluator and realtime heap ceilings are node flags in their commands (connection-budget.libsonnet).
+    // binding. The V8 heap ceiling of every long-running Node role is a node flag in its command, added by `new` (connection-budget.libsonnet).
     local refusedEnv = ['NODE_OPTIONS', 'NODE_PATH', 'PATH', 'LD_PRELOAD', 'NS_ENV_FILE'];
     assert std.length([r for r in std.objectFields(c.roleEnv) if std.length([y for y in c.roleEnv[r] if std.member(refusedEnv, y.name)]) > 0]) == 0 : 'roleEnv may not set NODE_OPTIONS, NODE_PATH, PATH, LD_PRELOAD or NS_ENV_FILE';
     assert std.isNumber(e) && e == std.floor(e) && e >= 1 && e <= $.sliceLimit : 'slices.evaluator must be an integer 1..' + $.sliceLimit + " (core's slice limit)";
@@ -99,7 +99,7 @@
         containers: [x + {
           env: x.env + env + targets(role) + sliceEnv(role) + (if std.member(['api', 'evaluator', 'realtime'], role) then [{ name: 'NS_STORAGE_KEYS_NAMESPACE', value: c.storageKeysNamespace }] else []) + [x for x in plan.env(role) if !std.member([y.name for y in (if std.objectHas(c.roleEnv, role) then c.roleEnv[role] else [])], x.name)] + lab.roleEnv(c) + (if std.objectHas(c.roleEnv, role) then c.roleEnv[role] else []),
           ports: x.ports + [{ name: 'int-role', containerPort: $.ports[role] }],
-        } + (if role == 'evaluator' then { command: plan.evaluatorCommand } else if role == 'realtime' then { command: plan.realtimeCommand } else {}) + {
+        } + {
           // Core health endpoints on the role's private listener (lib/server/serve/role-health.js).
           // Startup waits up to 5 s x 180 = 900 s for the listener to answer /healthz/live. It is not
           // /healthz/ready: a boot waits for PostgreSQL, up and not ready, for as long as the outage
