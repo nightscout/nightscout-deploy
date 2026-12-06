@@ -73,6 +73,19 @@ test('red controls: a heap above 0.75 x the limit, a limit below the request, or
   assert.equal(authored.value.components.api.deployment.spec.template.spec.containers.find(c => c.name === 'api').command[1], '--max-old-space-size=3072');
 });
 
+test('red control: a long-running non-Node role (edge, vault, postgres) without a limit fails long-running-limits; a one-shot Job is exempt', () => {
+  const r = render({});
+  assert.equal(failing(r.value, r.inventory, 'long-running-limits'), '');
+  for (const [obj, name] of [[r.value.edge.deployment, 'nginx'], [r.value.vault.statefulset, 'vault'], [r.value.postgres.statefulset, 'postgres']]) {
+    const c = obj.spec.template.spec.containers.find(x => x.name === name), keep = c.resources.limits;
+    delete c.resources.limits;
+    assert.match(failing(r.value, r.inventory, 'long-running-limits'), new RegExp('long-running role ' + name + ' needs a memory limit'));
+    c.resources.limits = keep;
+  }
+  assert.equal(r.value.provision.job.spec.template.spec.initContainers.find(c => c.name === 'bootstrap').resources.limits, undefined, 'Job steps carry no limit');
+  assert.equal(failing(r.value, r.inventory), '', 'restored');
+});
+
 test('vault Pod: the unseal sidecar mounts the key, has no service-account token, and only the server holds one', () => {
   const r = render({});
   assert.equal(r.status, 0, r.error);

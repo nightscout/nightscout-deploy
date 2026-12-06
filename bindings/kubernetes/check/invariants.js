@@ -374,6 +374,26 @@ function checks (all, inventory, composeDir, envMain) {
     if (!seen) fail('no long-running Node role found');
   });
 
+  run('long-running-limits', fail => {
+    // DAY2-RESILIENCE: every long-running role has a memory limit at or above its request, so a role over its limit is
+    // restarted alone and the node stays Ready: the Node roles (memory-limits) and the non-Node roles api-side edge (nginx),
+    // vault, its unseal sidecar and postgres. Exempt: one-shot Jobs and CronJobs (provision steps, primer, connector-entry,
+    // the device-status seal), which end on their own, and the opt-in lab sidecars and the Vault Agent, which are not roles.
+    if ((inventory.resourceAccounting || 'limits-v1') !== 'requests-v1') return;
+    const miB = q => { const m = /^([0-9]+)(Mi|Gi)$/.exec(String(q || '')); return m ? Number(m[1]) * (m[2] === 'Gi' ? 1024 : 1) : NaN; };
+    const roles = ['api', 'evaluator', 'realtime', 'tenant-admin', 'admin', 'ui', 'vcpool', 'nginx', 'vault', 'unseal', 'postgres'];
+    const found = new Set();
+    for (const w of workloads) {
+      if (!['Deployment', 'StatefulSet'].includes(w.kind)) continue;
+      for (const c of containersOf(podSpec(w))) {
+        if (!roles.includes(c.name)) continue;
+        found.add(c.name);
+        if (!(miB(c.resources?.limits?.memory) >= miB(c.resources?.requests?.memory))) fail(id(w) + ' long-running role ' + c.name + ' needs a memory limit at or above its request');
+      }
+    }
+    for (const r of ['api', 'evaluator', 'realtime', 'tenant-admin', 'admin', 'ui', 'nginx', 'vault', 'unseal', 'postgres']) if (!found.has(r)) fail('long-running role ' + r + ' not found');
+  });
+
   run('vault-unseal', fail => {
     // DAY2-RESILIENCE: Vault unseals itself from the one Secret ns-vault-unseal. (1) The unseal sidecar has no service-account
     // token: no token volume reaches it and the Pod mounts none by default. (2) The Secret is rendered without data, so apply
