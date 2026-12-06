@@ -93,6 +93,11 @@ test('vault Pod: the unseal sidecar mounts the key, has no service-account token
   const spec = r.value.vault.statefulset.spec.template.spec;
   const sidecar = spec.initContainers.find(c => c.name === 'unseal');
   assert.equal(sidecar.restartPolicy, 'Always');
+  // The CLI's `operator unseal` has no stdin form: `-` reached Vault as the key (reproduced on the pinned image, 400).
+  const script = sidecar.command.join(' ');
+  assert.match(script, /vault write -f sys\/unseal key=@\/run\/ns-unseal\/key/);
+  assert.doesNotMatch(script, /operator unseal -/);
+  assert.match(script, /unseal failed: /);
   assert.equal(spec.automountServiceAccountToken, false);
   assert.deepEqual(sidecar.volumeMounts.map(m => m.name).sort(), ['ns-ca', 'unseal']);
   assert.deepEqual(sidecar.env.map(e => e.name).sort(), ['VAULT_ADDR', 'VAULT_CACERT', 'VAULT_TLS_SERVER_NAME']);

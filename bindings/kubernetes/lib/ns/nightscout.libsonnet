@@ -506,7 +506,9 @@
                     if [ "$?" -eq 2 ]; then
                       if [ -s /run/ns-unseal/key ]; then
                         waiting=0
-                        vault operator unseal - </run/ns-unseal/key >/dev/null 2>&1 && echo unsealed
+                        # `vault operator unseal` takes no stdin key (`-` is sent literally); sys/unseal reads it from the file.
+                        # The error text never carries the key.
+                        if out=$(vault write -f sys/unseal key=@/run/ns-unseal/key 2>&1 >/dev/null); then echo unsealed; else echo "unseal failed: $out"; fi
                       elif [ "$waiting" -eq 0 ]; then
                         waiting=1
                         echo 'waiting for the unseal key'
