@@ -5,38 +5,25 @@
 // tenant after a refused/uncertain restore. Artifacts include ciphertext.
 const fs = require('node:fs');
 const path = require('node:path');
-const { isDeepStrictEqual } = require('node:util');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const NAME = /^[a-z][a-z0-9_]{0,62}$/;
 const fail = code => Object.assign(new Error(code), { code });
-const validName = value => typeof value === 'string' && NAME.test(value) && value !== 'public' && value !== 'information_schema' && !value.startsWith('pg_');
-// The namespaces map is keyed by catalogue kind, plus the lean storage-key schema under its layout
-// name `storageKeys` (config.js layout; core lib/tenant-lifecycle reads namespaces.storageKeys).
-const STORAGE_KEYS = 'storageKeys';
 const exact = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k)) && keys.every(k => Object.hasOwn(v, k));
 
+// Version 3 addresses tenants through the registry (render.js writes it); versions 1 and 2 name two tenants and
+// their lock keys.
 function validateConfig (value, env = process.env, requireTokens = true) {
   operationPlacement(env);
   const registryTarget = value?.version === 3;
-  if (!exact(value, ['version', ...(registryTarget ? [] : ['tenants']), 'apiOrigin', 'control', 'namespaces', 'catalogues', 'drainTimeoutMs', ...(Object.hasOwn(value || {}, 'nativeSelection') ? ['nativeSelection'] : [])]) || ![1,2,3].includes(value.version) || value.version===2&&value.nativeSelection===undefined ||
+  if (!exact(value, ['version', ...(registryTarget ? [] : ['tenants', 'control']), 'apiOrigin', 'drainTimeoutMs', ...(Object.hasOwn(value || {}, 'nativeSelection') ? ['nativeSelection'] : [])]) || ![1,2,3].includes(value.version) || value.version===2&&value.nativeSelection===undefined ||
       !Number.isSafeInteger(value.drainTimeoutMs) || value.drainTimeoutMs < 1 || value.drainTimeoutMs > 2147483647 ||
       !registryTarget && (!Array.isArray(value.tenants) || value.tenants.length !== 2 ||
       !value.tenants.every(t => exact(t, ['id', 'host', 'tokenEnv']) && UUID.test(t.id) && /^[a-z0-9.-]+$/.test(t.host) &&
         /^[A-Z][A-Z0-9_]*$/.test(t.tokenEnv) && (!requireTokens || typeof env[t.tokenEnv] === 'string' && env[t.tokenEnv].length > 0)) ||
       new Set(value.tenants.map(t => t.id)).size !== 2 || new Set(value.tenants.map(t => t.host)).size !== 2) ||
-      !exact(value.control, ['namespace', ...(registryTarget ? [] : ['locks']), ...(Object.hasOwn(value.control || {}, 'registry') ? ['registry'] : [])]) || !validName(value.control.namespace) ||
-      value.control.registry !== undefined && (!exact(value.control.registry, ['namespace']) || !validName(value.control.registry.namespace)) ||
-      registryTarget && !value.control.registry ||
-      !registryTarget && (!Array.isArray(value.control.locks) || value.control.locks.length !== 2 ||
+      !registryTarget && (!exact(value.control, ['locks']) || !Array.isArray(value.control.locks) || value.control.locks.length !== 2 ||
       !value.control.locks.every(row => exact(row, ['tenant', 'key']) && value.tenants.some(t => t.id === row.tenant) &&
         typeof row.key === 'string' && /^[1-9][0-9]{0,18}$/.test(row.key) && BigInt(row.key) <= 9223372036854775807n) ||
       new Set(value.control.locks.map(row => row.tenant)).size !== 2 || new Set(value.control.locks.map(row => row.key)).size !== 2) ||
-      !value.namespaces || typeof value.namespaces !== 'object' || Array.isArray(value.namespaces) ||
-      !Object.entries(value.namespaces).every(([key, namespace]) => (validName(key) || key === STORAGE_KEYS) && validName(namespace)) ||
-      new Set(Object.values(value.namespaces)).size !== Object.keys(value.namespaces).length ||
-      !Array.isArray(value.catalogues) || !value.catalogues.length ||
-      !value.catalogues.every(row => validName(row.kind) && Object.hasOwn(value.namespaces, row.kind)) ||
-      new Set(value.catalogues.map(row => row.kind)).size !== value.catalogues.length ||
       typeof env.NS_OPERATOR_PG !== 'string' || !env.NS_OPERATOR_PG || !/^[0-9a-f]{40}$/.test(env.NS_SOURCE_COMMIT || '')) {
     throw fail('COMPOSE_OPERATOR_CONFIG_REFUSED');
   }
@@ -48,10 +35,7 @@ function validateConfig (value, env = process.env, requireTokens = true) {
       [...pg.searchParams.keys()].some(k => k !== 'sslmode')) throw fail('COMPOSE_OPERATOR_CONFIG_REFUSED');
   let nativeSelection;
   try {
-    if(value.nativeSelection!==undefined){
-      const native=require('../../lib/tenant-lifecycle/native-selection');nativeSelection=native.bind(native.create(value.nativeSelection),value.control.namespace);
-      if(nativeSelection.binding.namespace!==value.namespaces.evaluator_checkpoint)throw fail('COMPOSE_OPERATOR_CONFIG_REFUSED');
-    }
+    if(value.nativeSelection!==undefined)nativeSelection=require('../../lib/tenant-lifecycle/native-selection').create(value.nativeSelection);
   }
   catch { throw fail('COMPOSE_OPERATOR_CONFIG_REFUSED'); }
   const plain = { ...value }; delete plain.nativeSelection;
@@ -76,17 +60,9 @@ function loadDemoConfig(file = process.env.NS_OPERATOR_CONFIG || '/run/ns-config
   return { ...config, tenants };
 }
 
-function expectedCandidates () {
-  const plan = require('./config');
-  return Object.fromEntries(plan.lifecycle(plan.layout()).catalogues.map(row => [row.kind, row.candidate]));
-}
-
 function lifecycleFor (config) {
-  const expected = expectedCandidates();
-  if (!isDeepStrictEqual(Object.keys(expected).sort(), config.catalogues.map(row => row.kind).sort()) ||
-      config.catalogues.some(row => !isDeepStrictEqual(row.candidate, expected[row.kind]))) throw fail('COMPOSE_OPERATOR_CATALOGUE_REFUSED');
   require('../../lib/storage/tenant-scope').setTenancyMode('multi');
-  return require('../../lib/tenant-lifecycle').createLifecycle({ catalogues: config.catalogues,...(config.nativeSelection?{nativeSelection:config.nativeSelection}:{}) });
+  return require('../../lib/tenant-lifecycle').createLifecycle(config.nativeSelection?{nativeSelection:config.nativeSelection}:{});
 }
 
 function tenantFor (config, tenant) {
@@ -97,16 +73,14 @@ function tenantFor (config, tenant) {
 // Caller holds a transaction scoped to this tenant. Restore authority is core's
 // rule (C6(5), restore-authority.js): per deployment and operator role, and a
 // tenant's inactive row for this role is a revocation, which also prevents export.
-async function registeredLock(config, tenant, query) {
-  const quote = require('./config').quote;
-  const registry = quote(config.control.registry.namespace);
-  const control = quote(config.control.namespace);
+async function registeredLock(tenant, query) {
+  const { SCHEMA } = require('../../lib/migrations/postgres-check');
   const { rows } = await query(`SELECT w.lock_key::text AS key
-    FROM ${registry}.tenant_registry r
-    JOIN ${control}.tenant_lifecycle_windows w USING(tenant_id)
+    FROM ${SCHEMA}.tenant_registry r
+    JOIN ${SCHEMA}.tenant_lifecycle_windows w USING(tenant_id)
     WHERE r.tenant_id=$1 AND r.state='active'`, [tenant]);
   if (rows.length !== 1) throw fail('COMPOSE_OPERATOR_TENANT_REFUSED');
-  const authority = await query(`SELECT active FROM ${control}.tenant_lifecycle_restore_authority
+  const authority = await query(`SELECT active FROM ${SCHEMA}.tenant_lifecycle_restore_authority
     WHERE tenant_id=$1 AND role_oid=CURRENT_USER::regrole::oid`, [tenant]);
   if (require('../../lib/tenant-lifecycle/restore-authority').refused(authority.rows)) throw fail('COMPOSE_OPERATOR_TENANT_REFUSED');
   return { tenant, key: rows[0].key };
@@ -119,7 +93,7 @@ async function targetLocks(config, tenant, pool) {
   try {
     await client.query('BEGIN READ ONLY');
     await client.query("SELECT set_config('app.current_tenant_id',$1,true)", [tenant]);
-    const lock = await registeredLock(config, tenant, client.query.bind(client));
+    const lock = await registeredLock(tenant, client.query.bind(client));
     await client.query('COMMIT');
     return [lock];
   } catch (cause) {
@@ -158,10 +132,10 @@ function operationPlacement(env = process.env) {
 
 function exportTenant (lifecycle, connection, config, tenant, sourceCommit) {
   const snapshot = config.version === 3 ? { ...connection, snapshotTransaction: body => connection.snapshotTransaction(async () => {
-    await registeredLock(config, tenant, connection.query.bind(connection));
+    await registeredLock(tenant, connection.query.bind(connection));
     return body();
   }) } : connection;
-  return lifecycle.exportTenant(snapshot, { tenant, namespaces: config.namespaces, sourceCommit });
+  return lifecycle.exportTenant(snapshot, { tenant, sourceCommit });
 }
 
 async function restore (config, artifact, env = process.env, hooks = {}) {
@@ -172,12 +146,11 @@ async function restore (config, artifact, env = process.env, hooks = {}) {
   const pool = new Pool({ connectionString: env.NS_OPERATOR_PG, max: 1, connectionTimeoutMillis: 5000,
     statement_timeout: 10000, options: '-c search_path=pg_catalog' });
   try {
-    const controller = require('../../lib/tenant-lifecycle/maintenance-window').create({ namespace: config.control.namespace,
+    const controller = require('../../lib/tenant-lifecycle/maintenance-window').create({
       locks: await targetLocks(config, tenant, pool), pool, drainTimeoutMs: config.drainTimeoutMs });
     let committed = false;
     const result = await controller.withRestore(tenant, { artifactDigest: artifact.digest }, async ({ connection, maintenanceClaim }) => {
-      // The lifecycle control namespace holds the key-retention ledger (BF-230).
-      return lifecycle.restoreLogical(connection, artifact, { tenant, namespaces: config.namespaces, ledgerNamespace: config.control.namespace, maintenanceClaim,
+      return lifecycle.restoreLogical(connection, artifact, { tenant, maintenanceClaim,
         ...(hooks.onRow ? { onRow: hooks.onRow } : {}), onCommitted: async summary => {
           committed = true; if (hooks.onCommitted) await hooks.onCommitted(summary);
         } });
@@ -203,7 +176,7 @@ async function recover (config, command, tenant, claimId, env = process.env) {
   } finally { await controller?.close(); await pool.end(); }
 }
 function recoveryController (config, pool, locks = config.control.locks) {
-  return require('../../lib/tenant-lifecycle/restore-resume').create({ namespace: config.control.namespace, locks, pool,
+  return require('../../lib/tenant-lifecycle/restore-resume').create({ locks, pool,
     statementTimeoutMs: 10000, lockWaitMs: 2000 });
 }
 

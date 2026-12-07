@@ -7,7 +7,7 @@ const connection=require('/opt/app/lib/storage/postgres-connection');
 async function main(){
  const selected=JSON.parse(fs.readFileSync('/run/ns-constructor-control.json','utf8'));
  const pool=new Pool({connectionString:selected.lifetimeUrl,max:2});
- const window=require('/opt/app/lib/tenant-lifecycle/operation-window').create({namespace:selected.namespace,lockRule:'tenant-id-sha256-v1',pool});
+ const window=require('/opt/app/lib/tenant-lifecycle/operation-window').create({lockRule:'tenant-id-sha256-v1',pool});
  await window.ready();const releaseWindow=connection.installOperationWindow(window);
  let baseline,pending,release;
  const gate=new Promise(resolve=>{release=resolve;});let held;const entered=new Promise(resolve=>{held=resolve;});

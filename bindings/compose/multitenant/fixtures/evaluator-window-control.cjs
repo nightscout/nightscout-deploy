@@ -6,7 +6,7 @@ const connect=require('/opt/app/lib/storage/postgres-connection');
 async function main(){
  require('/opt/app/lib/storage/tenant-scope').setTenancyMode('multi');
  const pool=new Pool({connectionString:selected.lifetimeUrl,max:2});
- const window=require('/opt/app/lib/tenant-lifecycle/operation-window').create({namespace:selected.namespace,lockRule:'tenant-id-sha256-v1',pool});let release,lower;
+ const window=require('/opt/app/lib/tenant-lifecycle/operation-window').create({lockRule:'tenant-id-sha256-v1',pool});let release,lower;
  try{
   await window.ready();release=connect.installOperationWindow(window);
   lower=await connect({connectionString:selected.connectionString,max:1});

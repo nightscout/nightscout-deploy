@@ -4,21 +4,19 @@
 // revision and addressed-change capabilities. Configuration cannot select a module or SQL body.
 const path = require('node:path');
 const ROOT = path.resolve(__dirname, '../..');
-const NAME = /^[a-z][a-z0-9_]{0,62}$/;
 const fail = code => Object.assign(new Error(code), { code });
 function parse(config) {
   const exact = (value, required, optional = []) => value && typeof value === 'object' && !Array.isArray(value) && required.every(k => Object.hasOwn(value, k)) && Object.keys(value).every(k => required.includes(k) || optional.includes(k));
   if (!exact(config, ['version', 'registry', 'theme']) || config.version !== 2 || !['default', 'modern'].includes(config.theme) ||
-      !exact(config.registry, ['connectionEnv', 'namespace'], ['maxTenants', 'refreshMs', 'maxInflight'])) throw fail('UI_REGISTRY_CONFIG_INVALID');
+      !exact(config.registry, ['connectionEnv'], ['maxTenants', 'refreshMs', 'maxInflight'])) throw fail('UI_REGISTRY_CONFIG_INVALID');
   const r = { maxTenants: 10000, refreshMs: 2000, maxInflight: 32, ...config.registry };
-  if (!/^[A-Z][A-Z0-9_]*$/.test(r.connectionEnv) || !NAME.test(r.namespace) || ['public', 'information_schema'].includes(r.namespace) || r.namespace.startsWith('pg_') ||
+  if (!/^[A-Z][A-Z0-9_]*$/.test(r.connectionEnv) ||
       !Number.isSafeInteger(r.maxTenants) || r.maxTenants < 1 || !Number.isSafeInteger(r.refreshMs) || r.refreshMs < 250 || r.refreshMs > 60000 ||
       !Number.isSafeInteger(r.maxInflight) || r.maxInflight < 1 || r.maxInflight > 256) throw fail('UI_REGISTRY_CONFIG_INVALID');
   return Object.freeze({ ...r, theme: config.theme });
 }
 // The ui login at start (core contracts C6(1)): it can log in and cannot bypass row-level
-// security. Its reach (the registry functions only) is the deployment's grants, verified once
-// per deployment by bootstrap, not here.
+// security. Its reach (the registry functions only) is its group role's grants in core's baseline.
 async function authority(connection) {
   const rows = (await connection.readOnly('SELECT r.rolcanlogin,r.rolsuper,r.rolbypassrls FROM pg_catalog.pg_roles r WHERE r.rolname=current_user')).rows;
   if (rows.length !== 1 || !rows[0].rolcanlogin || rows[0].rolsuper || rows[0].rolbypassrls) throw fail('UI_REGISTRY_AUTHORITY_UNSAFE');
@@ -53,7 +51,7 @@ async function open({ config, source = process.env, root = ROOT } = {}) {
   let reader;
   try {
     await authority(connection);
-    const store = require(path.join(root, 'lib/tenant-registry/postgres')).create({ connection, namespace: settings.namespace });
+    const store = require(path.join(root, 'lib/tenant-registry/postgres')).create({ connection });
     reader = create({ settings, store, resolverFactory: require(path.join(root, 'lib/tenant-registry/resolver')).createRegistryResolver, close: () => connection.end() });
     await reader.start();
     return reader;

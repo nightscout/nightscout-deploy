@@ -25,12 +25,6 @@ and evaluator overlay from the prepared .env, refusing missing, unselected or
 unknown overlays. Controlled replacement also accepts the same bounded fresh
 evaluator-proof project name.
 
-`fixtures/evaluator-settings-setup.cjs` bootstraps only synthetic test authority
-and a narrow writer role in the owned project; it never writes settings values.
-`fixtures/evaluator-settings-control.cjs` performs settings changes through the
-actual source owner-configuration/store and operation-window fences. This is
-lower-port fixture setup, not a shipping owner bootstrap API. Wrong-tenant,
-revoked-authority and excess-grant controls use the same source boundaries.
 Private generated configuration contains credentials and stays outside commits.
 
 The constructor and window probes preserve the original source diagnoses;

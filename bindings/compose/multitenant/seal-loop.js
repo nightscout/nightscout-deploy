@@ -2,7 +2,7 @@
 
 // The device-status seal service (core C1(3) as amended 2026-11-30, C6(3) "device-status seal job"): one looping
 // service that runs core's job hourly, as the Kubernetes CronJob does (kubernetes/lib/ns/seal.libsonnet):
-//   node scripts/seal-devicestatus.js <devicestatus namespace> <lifecycle namespace>
+//   node scripts/seal-devicestatus.js
 // with NS_DEVICESTATUS_SEAL_URI (the seal operator) and NS_DEVICESTATUS_SEAL_OWNER_URI (the seal owner), both read from the
 // service's own role document (seal.js render; mounted at NS_SEAL_CONFIG_DIR, default /run/ns-config) and given to the
 // child process alone. The minute is not :00 and not a multiple of 5 (C7(9)). Runs never overlap: the loop waits for a run to
@@ -22,10 +22,8 @@ function nextStart (now = Date.now()) {
   const hour = Math.floor(now / HOUR_MS) * HOUR_MS, at = hour + MINUTE * 60000;
   return at > now ? at : at + HOUR_MS;
 }
-// The argument list core's job takes, from the deployment layout.
-function command (l = require('./config').layout()) {
-  return ['scripts/seal-devicestatus.js', l.namespaces.devicestatus, l.namespaces.control];
-}
+// Core's job; it takes no arguments.
+const COMMAND = Object.freeze(['scripts/seal-devicestatus.js']);
 // The two connection strings, or null when the deployment was not seeded for the seal job.
 function connections (env = process.env) {
   const dir = env.NS_SEAL_CONFIG_DIR || '/run/ns-config';
@@ -36,7 +34,7 @@ function connections (env = process.env) {
   return { NS_DEVICESTATUS_SEAL_URI: operator, NS_DEVICESTATUS_SEAL_OWNER_URI: owner };
 }
 // One run in a child process: the job's stdout (its one JSON line) and stderr pass through. Resolves with the exit status.
-function run (env = process.env, args = command()) {
+function run (env = process.env, args = COMMAND) {
   return new Promise(resolve => {
     const child = spawn(process.execPath, args, { stdio: 'inherit', env: { PATH: env.PATH, NODE_ENV: env.NODE_ENV, NODE_EXTRA_CA_CERTS: env.NODE_EXTRA_CA_CERTS, ...connections(env) } });
     child.on('error', () => resolve(70));
@@ -59,4 +57,4 @@ async function main (argv = process.argv.slice(2), env = process.env) {
   }
 }
 if (require.main === module) main().then(code => { process.exitCode = code; }, error => { process.stderr.write(JSON.stringify({ error: error.code || 'SEAL_LOOP_FAILED' }) + '\n'); process.exitCode = 1; });
-module.exports = { MINUTE, nextStart, command, connections, run, main };
+module.exports = { MINUTE, nextStart, COMMAND, connections, run, main };

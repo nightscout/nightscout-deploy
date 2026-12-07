@@ -32,18 +32,20 @@ function write (file, bytes) {
 const json = (file, value, compact = true) => write(file, (compact ? JSON.stringify(value) : JSON.stringify(value, null, 2)) + '\n');
 const token = (file, value) => write(file, value + '\n');
 
+// The connection secrets each role reads (core docs/multitenant-settings.md). Every one of a role's secrets
+// carries that role's one login (config.js LOGINS); the migration connection is rendered by migration.js.
 const connections = {
-  api: { NS_API_PG: 'api', NS_READINESS_PG: 'readiness', NS_API_ROOT_WRITER_PG: 'root_writer', NS_ALARM_PG: 'alarm', NS_DISPLAY_PG: 'display_reader', NS_LIFETIME_PG: 'lifetime_api' },
-  realtime: { NS_REALTIME_PG: 'realtime', NS_DISPLAY_PG: 'display_reader', NS_LIFETIME_PG: 'lifetime_realtime' },
-  evaluator: { NS_EVALUATOR_PG: 'evaluator', NS_OUTBOX_PG: 'outbox', NS_SUPPRESSION_PG: 'suppression', NS_ACTIVITY_PG: 'activity_reader', NS_DISPLAY_PG: 'display_reader', NS_LIFETIME_PG: 'lifetime_evaluator' },
-  'tenant-admin': { NS_OWNER_WRITER_PG: 'owner_writer', NS_OWNER_READER_PG: 'owner_reader', NS_OWNER_CREDENTIALS_PG: 'owner_credentials', NS_OWNER_SETTINGS_PG: 'owner_settings', NS_LIFETIME_PG: 'lifetime_tenant_admin' },
-  admin: { NS_PROVISIONER_PG: 'provisioner', NS_OWNERSHIP_PG: 'ownership_operator', NS_CONNECTOR_SOURCES_PG: 'connector_writer', NS_MANAGEMENT_SESSIONS_PG: 'management_issuer' },
+  api: ['NS_API_PG', 'NS_READINESS_PG', 'NS_API_ROOT_WRITER_PG', 'NS_ALARM_PG', 'NS_DISPLAY_PG', 'NS_LIFETIME_PG'],
+  realtime: ['NS_REALTIME_PG', 'NS_DISPLAY_PG', 'NS_LIFETIME_PG'],
+  evaluator: ['NS_EVALUATOR_PG', 'NS_OUTBOX_PG', 'NS_SUPPRESSION_PG', 'NS_ACTIVITY_PG', 'NS_DISPLAY_PG', 'NS_LIFETIME_PG'],
+  'tenant-admin': ['NS_OWNER_WRITER_PG', 'NS_OWNER_READER_PG', 'NS_OWNER_CREDENTIALS_PG', 'NS_OWNER_SETTINGS_PG', 'NS_LIFETIME_PG'],
+  admin: ['NS_PROVISIONER_PG', 'NS_OWNERSHIP_PG', 'NS_CONNECTOR_SOURCES_PG', 'NS_MANAGEMENT_SESSIONS_PG'],
 };
 
 function render ({ output, credentials, postgres, useAgent, sourceCommit }) {
-  const plan = require('./config'), l = plan.layout();
-  const seeded = require('./credentials').read(credentials, plan.loginRoleKinds(l));
-  const roleURLs = require('./credentials').urls(l, seeded.postgres, postgres);
+  const plan = require('./config');
+  const seeded = require('./credentials').read(credentials);
+  const roleURLs = require('./credentials').urls(seeded.postgres, postgres);
   const tokens = seeded.vault;
   const signing = useAgent ? null : require('./credentials').signing(credentials);
   const replicas = require('./replicas'), workers = require('./evaluator-workers'), realtime = require('./realtime-workers');
@@ -55,7 +57,7 @@ function render ({ output, credentials, postgres, useAgent, sourceCommit }) {
   for (const [role, instances] of Object.entries(services)) {
     for (const name of instances) {
       const dir = path.join(output, name);
-      for (const [setting, login] of Object.entries(connections[role])) token(path.join(dir, setting.toLowerCase()), roleURLs[login]);
+      for (const setting of connections[role]) token(path.join(dir, setting.toLowerCase()), roleURLs[role.replace('-', '_')]);
       // With the Vault Agent (Kubernetes) the api reads its token from the Agent's sink, not from
       // this document. On Kubernetes the signing secret is one Secret (ns-signing-secret) mounted
       // into api, admin and tenant-admin, so no role document carries a copy.
@@ -75,19 +77,19 @@ function render ({ output, credentials, postgres, useAgent, sourceCommit }) {
       for (const retired of ['env.json', 'config.json', 'operation.json', 'evaluator-metadata.json', 'management-vault-token']) fs.rmSync(path.join(dir, retired), { force: true });
     }
   }
-  json(path.join(output, 'ui', 'config.json'), { version: 2, registry: { connectionEnv: 'NS_UI_REGISTRY_PG', namespace: l.namespaces.registry, refreshMs: 2000 }, theme: 'default' });
-  json(path.join(output, 'ui', 'env.json'), { NS_UI_REGISTRY_PG: roleURLs.ui_registry });
+  json(path.join(output, 'ui', 'config.json'), { version: 2, registry: { connectionEnv: 'NS_UI_REGISTRY_PG', refreshMs: 2000 }, theme: 'default' });
+  json(path.join(output, 'ui', 'env.json'), { NS_UI_REGISTRY_PG: roleURLs.ui });
   const apiOrigin = apis.length > 1 ? 'http://api-internal:1337' : 'http://api:1337';
   json(path.join(output, 'primer', 'config.json'), { version: 1, adminOrigin: 'http://admin:1342', apiOrigin, ownerConsumer: 'compose-owner' }, false);
   json(path.join(output, 'ops', 'config.json'), { version: 3, drainTimeoutMs: 10000,
-    apiOrigin, nativeSelection: plan.nativeSelection(l.prefix).binding, control: { namespace: l.namespaces.control, registry: { namespace: l.namespaces.registry } }, ...plan.lifecycle(l) }, false);
+    apiOrigin, nativeSelection: plan.nativeSelection().binding }, false);
   json(path.join(output, 'ops', 'env.json'), { NS_OPERATOR_PG: roleURLs.operator, NS_AUTH_AUDIT_PG: roleURLs.api, ...(sourceCommit ? { NS_SOURCE_COMMIT: sourceCommit } : {}) }, false);
   token(path.join(output, 'ops', 'vault-token'), tokens.api);
   // vcpool (off unless seeded with NS_VCPOOL=1): its own role document, nothing otherwise.
-  const vcpool = require('./vcpool').render({ output, credentials, l, postgres, write });
-  require('./migration').render({ output, credentials, l, postgres, write });
+  const vcpool = require('./vcpool').render({ output, credentials, postgres, write });
+  require('./migration').render({ output, credentials, postgres, write });
   // The device-status seal job's own document (seal.js): two logins, read by no other role.
-  require('./seal').render({ output, credentials, l, postgres, write });
+  require('./seal').render({ output, credentials, postgres, write });
   return { state: 'credentials-rendered', roles: Object.values(services).flat().length + (vcpool ? 1 : 0) };
 }
 
