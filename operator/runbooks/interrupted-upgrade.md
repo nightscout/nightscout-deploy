@@ -20,11 +20,11 @@ For the private ordinary revision tool, `ordinary-single` selects one instance p
 The private JSON plan names the exact source and target overlays, paired backup directory,
 project, state directory, PostgreSQL identity and stopped application container IDs. Run
 `node operator/revision-transition.js preflight /absolute/private-plan.json` to check both
-source catalogues. Stop all application roles, keep their automatic restart disabled and
+source trees. Stop all application roles, keep their automatic restart disabled and
 verify the complete cold backup before starting PostgreSQL and Vault alone.
 
-`upgrade` applies the target migrations and records the source and target catalogue ledgers.
-`activate` checks the target ledgers, image and supported configuration transition before
+`upgrade` runs the target's `migrate up` and records the migrations it applied.
+`activate` checks the target schema is current (`migrate check`), the image and supported configuration transition before
 binding that target to the stopped state. Use ordinary role startup and check isolation,
 readiness and a fresh clinical write. Interruptions leave effects stopped. Inspect the
 private progress markers and recover from the original cold backup when the outcome is

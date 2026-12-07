@@ -31,19 +31,15 @@ credential/token interface remains available; this process adds no OIDC routes.
 Registry deployments use this exact version-2 shape instead of an alias list:
 
 ```json
-{"version":2,"registry":{"connectionEnv":"NS_UI_REGISTRY_PG","namespace":"cohort_registry","maxTenants":10000,"refreshMs":2000,"maxInflight":32},"theme":"default"}
+{"version":2,"registry":{"connectionEnv":"NS_UI_REGISTRY_PG","maxTenants":10000,"refreshMs":2000,"maxInflight":32},"theme":"default"}
 ```
 
 `connectionEnv` names an environment value; no connection string, provider/module
 path or static roster belongs in this public configuration. Load the UI's own
 private environment with `node -r ./deploy/multitenant/load-env.js
-./deploy/multitenant/ui.js`. The dedicated LOGIN/NOSUPERUSER/NOBYPASSRLS/
-NOREPLICATION identity receives only product `tenant-registry/postgres.grants`
-`resolvers` capability (lookup and revision), without `readers`, enumerators,
-control, data, secret or settings grants. Startup refuses memberships, elevated
-role attributes, table/column data access, sequence grants and additional user
-SECURITY DEFINER execution. Product registry catalogue admission pins the exact
-lookup/revision implementations and their owners before resolution.
+./deploy/multitenant/ui.js`. The UI connects as `ns_ui`, a NOSUPERUSER NOBYPASSRLS login and member of
+`nightscout_ui`, whose grants (core `migrations/postgres/0008_grants.sql`) are the
+registry lookup and revision functions. Startup refuses a SUPERUSER or BYPASSRLS login.
 
 Positive aliases and unknown aliases use the product resolver's bounded caches;
 revision observation invalidates both without restarting UI. Defaults are 10,000
@@ -63,7 +59,7 @@ NS_UI_REGISTRY_NATIVE_TEST=1 NS_UI_TEST_CORE=/absolute/path/to/pinned/core node 
 ```
 
 The native control owns one PostgreSQL container, uses synthetic registry rows,
-actual core resolver/catalogue/template/asset factories, and verifies a real UI
+actual core resolver/template/asset factories, and verifies a real UI
 child closes its database sessions on SIGTERM. It does not execute full provisioning,
 restore census, browser acceptance or capacity; those remain joined deployment gates.
 

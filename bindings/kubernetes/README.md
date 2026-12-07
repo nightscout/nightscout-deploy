@@ -32,7 +32,7 @@ operator-supplied, verified registry references or another explicitly qualified 
 | UI and edge | Source UI preload/command and byte-identical nginx asset; ClusterIP consumer entry |
 | Tenant provisioning | An independent lab Job provisions synthetic tenants through the private admin API. |
 
-Core derives role configuration and authority from declared settings and installed catalogue grants.
+Core derives role configuration from declared settings; authority is the grants core's baseline gives each login's group role.
 The binding supplies deployment addresses and scoped credential files.
 api uses RollingUpdate with `maxUnavailable: 0` and a 5 s `preStop` sleep (the Pod keeps serving while
 its endpoint leaves the Service, then drains on SIGTERM; C5); the other Deployments use
@@ -317,13 +317,11 @@ Memory: every long-running role has a memory limit (1.75 x its request; nginx 2 
 Vault 256Mi, the unseal sidecar 64Mi) and every Node role a V8 heap ceiling of 0.75 x its limit
 (`--max-old-space-size`), so a role over its limit is restarted alone and the node stays Ready. An
 authored limit replaces the factor and the heap follows it; one below the request refuses to render. No container holds output for
-export and nothing waits for an acknowledgement. The tenant-admin Secret also carries its
-dedicated owner settings login. Existing installations follow the
-[owner display settings upgrade](../compose/multitenant/PLATFORM-UPGRADE.md#enable-owner-display-editing-on-an-existing-deployment).
+export and nothing waits for an acknowledgement.
 
 The device-status seal job (`lib/ns/seal.libsonnet`) is always rendered: CronJob `devicestatus-seal`, hourly at minute 17,
 `concurrencyPolicy: Forbid`, `startingDeadlineSeconds` and `activeDeadlineSeconds` 1,800 (the period is 3,600), running
-`node scripts/seal-devicestatus.js nsdemo_devicestatus nsdemo_control`. Its two dedicated logins are seeded with the
+`node scripts/seal-devicestatus.js`. Its two dedicated logins are seeded with the
 other credentials: `ns-credentials-seal` (passwords; only the provision Job's bootstrap container mounts it, as an optional
 volume so a fixture restored from before the seal logins still starts) and `ns-config-seal` (connection strings; only the
 CronJob references it, as `NS_DEVICESTATUS_SEAL_URI` and `NS_DEVICESTATUS_SEAL_OWNER_URI`). A restored fixture needs both Secrets
@@ -335,12 +333,11 @@ it never changes a serving role's readiness, and there is no metrics endpoint.
 
 The legacy move controller (core `lib/legacy-move`) is on in admin as on Compose: every seed makes its login's password,
 `ns-credentials-migration` (only the provision Job's bootstrap container mounts it, optional; bootstrap creates the login
-and its grants with Compose's `migration.js`), and the admin document `ns_migration_pg` in `ns-config-admin`. Admin carries
+`ns_migration`, a member of `nightscout_migration`), and the admin document `ns_migration_pg` in `ns-config-admin`. Admin carries
 `NS_MIGRATION_MULTITENANT_URL=http://api:1337` and core's comparator. The cohort history load (core C6(3), ruled
 2026-12-01) runs as admin's child and writes as the migration login: `NS_MIGRATION_LOADER` is
 `node deploy/multitenant/load-as-migration.js`, which reads its target from `ns_migration_pg` in the process (no
-connection string is rendered) and its namespaces from core's layout (admin carries `NS_STORAGE_KEYS_NAMESPACE`).
-Bootstrap grants the migration login only the restore-mode inserts the load needs (`migration.js` `loadGrants`). Archives
+connection string is rendered). The load's restore-mode inserts are the grants of `nightscout_migration` in core's baseline. Archives
 go to a 1 GiB disk-backed scratch volume at `/run/ns-migration-out`. Each cohort tenant's root secret (`<id>`) and legacy
 environment (`<id>.json`) come from the optional Secret `ns-migration-cohort`, mounted at `/run/ns-migration-cohort`,
 which the operator creates; the kubelet fills an optional Secret volume created after the Pod starts on its next sync. The
@@ -510,16 +507,8 @@ authority oracles.
 
 ### Restore a cold synthetic fixture
 
-Declare `migration.largestRelationBytes` (largest restored relation's heap bytes) to budget
-concurrent index builds. The binding sets the bootstrap index build timeout to max(60 s,
-ceil(bytes / `buildBytesPerSecond` × `safetyFactor`)). The defaults are 220,000,000 bytes/s
-(measured on 2026-11-24 for a 13,110,624,256-byte heap indexed in 59.613 s) and 3.
-`migrationIndexBuildTimeoutMs` can raise this budget up to 86,400,000 ms.
-Independent ordinary migration statements use `migrationStatementTimeoutMs` (1–600,000 ms).
-When omitted, the core defaults are 1,800,000 ms for index builds and 60,000 ms for ordinary
-statements. The provision Job reserves the larger declared timeout × `longStatements` (1)
-plus `otherStepsSeconds` (300). The binding raises the default 900 s deadline as needed and
-refuses an authored deadline below the reservation.
+Migration statements use `migrationStatementTimeoutMs` (1–600,000 ms; core's default is
+60,000 ms). The provision Job's deadline is `provisionDeadlineSeconds` (default 900).
 
 `/dev/shm` for PostgreSQL is 1,024 MiB plus max(1, `max_parallel_maintenance_workers`) ×
 `maintenance_work_mem` when the effective settings name `maintenance_work_mem` (PostgreSQL's

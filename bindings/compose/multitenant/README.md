@@ -47,7 +47,7 @@ and Vault volumes, private state, TLS and primer credentials together. Keep the 
 From a clean overlay for the target commits, run
 `./demo.sh restore-fixture /absolute/new-fixture --project new-lab --state /absolute/new-state --port 18081`.
 Select the target image with `NS_DEMO_IMAGE` and run `./demo.sh up`. Bootstrap unseals Vault,
-applies ordinary outstanding migrations and role grants; health checks govern startup. Use the
+applies outstanding migrations and creates any missing login; health checks govern startup. Use the
 same compatible PostgreSQL and Vault storage versions. The restored DATA credentials are in
 `primer/tenants.json` inside the new state directory.
 
@@ -62,8 +62,8 @@ both (`org.opencontainers.image.revision`, `org.nightscout.deploy.revision`).
 `prepare` seeds every credential before the first start (`credentials.js`: one PostgreSQL password
 per role and the Vault token ids, under the private state's `credentials/`). `up` is one apply: the
 one-shot `bootstrap` service writes each role’s mounted credential files (`render.js`), then
-creates the schemas, roles, grants and Vault tokens from the same
-credentials, and every role waits for it to complete (decision `provisioning-secrets-in`). A
+runs core's `migrate up` (schema, group roles, grants), creates one login per group role and the
+Vault tokens from the same credentials, and every role waits for it to complete (decision `provisioning-secrets-in`). A
 repeat `up` renders again and finds the database already provisioned. `./demo.sh bootstrap` runs
 the one-shot step alone. Run `./demo.sh prime` to populate the lab.
 The `demo` command also runs this step before the two-tenant demonstration. The lab client provisions synthetic
@@ -76,9 +76,9 @@ row for the role, which is a revocation. No step grants authority per tenant, an
 identity can modify that relation. The admin service revokes or restores one tenant's authority
 for one operator role (`PUT /v1/tenants/{id}/restore-authority/{role}` on the admin listener,
 body `{"active": false}` or `{"active": true}`; `{role}` is the operator's PostgreSQL role name,
-for example `<prefix>_operator` or `<prefix>_migration`). Its provisioning login holds only
-SELECT, INSERT and UPDATE(`active`) on that relation, under policies that name it alone; the
-grant is part of the role grants bootstrap applies. The admin service composes
+for example `ns_operator` or `ns_migration`). The admin's group role holds only
+SELECT, INSERT and UPDATE(`active`) on that relation, under policies that name it alone (core
+`migrations/postgres/0008_grants.sql`). The admin service composes
 ownership operations and durable connector-source configuration on separate
 database identities. Connector definitions contain secret references, never
 plaintext endpoint credentials. The private operator resolves a requested tenant’s current lock key from PostgreSQL. The registry-backed operator format refuses export, restore and recovery for a tenant whose authority for that role is revoked. The two-tenant lab demonstration selects its synthetic clients independently.
@@ -102,13 +102,8 @@ renders its read-only configuration from `nginx.compose.conf`, retaining Docker
 DNS re-resolution and the selected per-client-IP budgets. `check-compose.js`
 checks the template, private listener exposure and readiness dependencies.
 
-For a restore, set `NS_MIGRATION_LARGEST_RELATION_BYTES` to the largest relation's heap
-size. Bootstrap gives concurrent index builds max(60 s, ceil(bytes ÷
-`NS_MIGRATION_BUILD_BYTES_PER_SECOND` × 3)). The default rate of 220,000,000 bytes/s
-comes from a measured 13,110,624,256-byte heap indexed in 59.613 s on 2026-11-24.
-`NS_MIGRATION_INDEX_BUILD_TIMEOUT_MS` can raise that budget up to 86,400,000 ms.
-Core defaults to 1,800,000 ms when both inputs are omitted. Ordinary migration statements
-use `NS_MIGRATION_STATEMENT_TIMEOUT_MS` (1–600,000 ms, default 60,000 ms).
+Migration statements use `NS_MIGRATION_STATEMENT_TIMEOUT_MS` (1–600,000 ms, default
+60,000 ms).
 
 `NS_POSTGRES_SHM_SIZE` (default `1g`) sizes PostgreSQL's `/dev/shm`. `check-compose.js`
 requires at least 1 GiB, plus max(1, `max_parallel_maintenance_workers`) ×
@@ -203,10 +198,8 @@ initialization material stay in the private host state. This lab uses a
 single-share Vault initialization ceremony. Use your deployment's established
 key custody and recovery process for real operation.
 
-The schema owner, migration identity, read-only readiness identity, clinical API
-writer, realtime reader, evaluator durable-state capabilities, owner management
-and maintenance operator have different responsibilities. See `CREDENTIALS.md`
-for the actual generated privilege inventory. A runtime service must never reuse
+Each process connects as its own login, a member of one group role whose grants core's
+`migrations/postgres/0008_grants.sql` defines. See `CREDENTIALS.md` for the logins. A runtime service must never reuse
 the bootstrap administrator. PostgreSQL RLS remains enabled for serving roles.
 
 The database and Vault use named volumes. nginx has no route to platform-admin,
@@ -260,7 +253,7 @@ NS_MOVE_ADMIN_URL=http://admin:<port> node deploy/multitenant/move.js /path/coho
 1. It enrolls every tenant through the controller. Enroll provisions the tenant, so it comes first.
 2. It loads the cohort.
 
-There is no granting step: the migration login holds the operator grants, so core admits its load
+There is no granting step: the migration login's group role holds the grants, so core admits its load
 window for every tenant that has no revocation. A revoked tenant's load is refused by core and the
 command reports it (`MOVE_LOAD_NOT_OK` naming the tenant). A refused enroll stops the command before
 the load. Every step is safe to repeat.
@@ -364,9 +357,8 @@ When a limit is set, a refused request runs no handler, so a refused write has n
 storage effect. The limit counts only the API's public listener; `serve.internal`
 (socket authority for realtime, lifecycle status) and realtime sockets are not counted.
 
-Bootstrap grants `pg_use_reserved_connections` to the evaluator, realtime,
-outbox, suppression and evaluator/realtime lifetime roles only. The API, admin, UI
-and the shared display/activity reader roles cannot use the reserved slots. The
+Core's baseline grants `pg_use_reserved_connections` to the evaluator and realtime group
+roles only. The API, admin, UI and the other logins cannot use the reserved slots. The
 defaults keep the 97 general slots of PostgreSQL's default configuration and add 40
 clinical slots. They are synthetic reference values derived from declared pool
 sizes, not measured capacity; size the reserve for realtime/evaluator worker
@@ -391,10 +383,9 @@ Realtime sends a watched tenant's frame whenever the evaluator's committed outpu
 revision is above the one it holds: on the evaluator's wake hint, and on a level
 pass every 5 s over the tenants that have a socket. A tenant nobody watches is not
 read. Fixed capture health checks are separate from actual clinical due instants.
-The deployment provisions independent realtime checkpoint, evaluator clinical
-checkpoint and typed completed output rows; restore inventory includes their
-selected catalogue families. An existing deployment follows the realtime receipt
-removal order in [PLATFORM-UPGRADE](PLATFORM-UPGRADE.md).
+The deployment provisions independent evaluator clinical checkpoint and typed
+completed output rows; restore inventory includes them. Upgrades follow
+[PLATFORM-UPGRADE](PLATFORM-UPGRADE.md).
 
 The opted-in `shipping-sharding.integration.test.js` first proves every fixed API
 instance × synthetic seed tenant through a private, authorized status GET. A bare
@@ -482,6 +473,6 @@ bounded at four and eight connections per process respectively.
 ## Restored fixtures and the seal logins
 
 A fixture seeded before the device-status seal logins existed has no `credentials/seal/` directory. `./demo.sh bootstrap` and
-`./demo.sh up` run `node seal.js add-seed <credentials>` beside `credentials.js add-owner-settings`: it adds the two seal
-passwords once (a complete seed is left unchanged, a partial one is refused), and the existing-deployment bootstrap then creates
-`<prefix>_seal_owner` and `<prefix>_seal_operator` and `render.js` writes their document. No other role or credential changes.
+`./demo.sh up` run `node seal.js add-seed <credentials>`: it adds the two seal passwords once (a complete seed is left
+unchanged, a partial one is refused), and the existing-deployment bootstrap then creates `ns_seal_owner` and
+`ns_seal_operator` and `render.js` writes their document. No other role or credential changes.

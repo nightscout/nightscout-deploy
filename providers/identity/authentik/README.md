@@ -48,10 +48,10 @@ bootstrap input and captures use mode 0600 beneath mode 0700 owned state.
 `install.js` is a gated private bootstrap one-shot. It binds each provider
 subject to an **existing** local principal and verifies active existing owner
 and settings authority before enabling a management-purpose mapping. It never
-creates owner actors, settings authority, roles or permission grants. It creates
-a dedicated NO-BYPASS login/NOLOGIN table owner and the source human-session
-catalogue; serving SQL grants cover only the source store's exact reads and
-session/token/logout writes. Existing credentials are preserved independently.
+creates owner actors, settings authority, roles, schemas or permission grants: the
+human-session tables are in core's baseline, and the session store connects as the
+service's own login (API: `ns_api`; tenant-admin: `ns_tenant_admin`), whose group role
+holds the store's grants. Existing credentials are preserved independently.
 A partial install is retained and refused on repetition; there is no replay,
 rollback or credential fallback.
 
