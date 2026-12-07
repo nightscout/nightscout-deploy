@@ -12,15 +12,14 @@ function state () {
   const put = (file, value) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true, mode: 0o700 }); fs.writeFileSync(path.join(dir, file), JSON.stringify(value), { mode: 0o600 }); };
   put('bootstrap/complete.json', { version: 2 });
   put('bootstrap/vault-init.json', { root_token: 'synthetic-root-token' });
-  put('bootstrap/layout.json', { prefix: 'nsdemo', mount: 'nsdemo_transit' });
   return dir;
 }
-function fakeVault ({ missingPolicy = false, apiPolicy = 'path "nsdemo_transit/decrypt/tenant-data-*" { capabilities = ["update"] }' } = {}) {
+function fakeVault ({ missingPolicy = false, apiPolicy = 'path "nightscout_transit/decrypt/tenant-data-*" { capabilities = ["update"] }' } = {}) {
   const calls = [];
   globalThis.fetch = async (url, init) => {
     const resource = new URL(url).pathname.replace(/^\/v1\//, '');
     calls.push({ resource, method: init.method, body: init.body ? JSON.parse(init.body) : undefined });
-    if (resource === 'sys/policies/acl/nsdemo_api' && init.method === 'GET') {
+    if (resource === 'sys/policies/acl/nightscout_api' && init.method === 'GET') {
       if (missingPolicy) return new Response('{}', { status: 404 });
       return new Response(JSON.stringify({ data: { policy: apiPolicy } }), { status: 200 });
     }
@@ -38,14 +37,14 @@ test('binds the deployment role to the cohort service account with the api polic
   assert.strictEqual(result.method, 'kubernetes');
   assert.ok(!calls.some(c => /approle/.test(c.resource)), 'no AppRole material');
   assert.deepStrictEqual(calls.find(c => c.resource === 'sys/auth/kubernetes').body, { type: 'kubernetes' });
-  const role = calls.find(c => c.resource === 'auth/kubernetes/role/nsdemo_vault_agent').body;
+  const role = calls.find(c => c.resource === 'auth/kubernetes/role/nightscout_vault_agent').body;
   assert.deepStrictEqual([role.bound_service_account_names, role.bound_service_account_namespaces, role.audience, role.token_policies],
-    [['ns-cohort'], ['nightscout-preview'], 'vault', ['nsdemo_vault_agent']]);
-  const policy = calls.find(c => c.resource === 'sys/policies/acl/nsdemo_vault_agent').body.policy;
+    [['ns-cohort'], ['nightscout-preview'], 'vault', ['nightscout_vault_agent']]);
+  const policy = calls.find(c => c.resource === 'sys/policies/acl/nightscout_vault_agent').body.policy;
   assert.match(policy, /decrypt\/tenant-data-\*/); assert.match(policy, /renew-self/);
   // The signing secret is not in Vault (decision deployment-signing-secret): no KV path, no write.
   assert.doesNotMatch(policy, /_kv\/|signing/);
-  assert.ok(!calls.some(c => c.resource.startsWith('nsdemo_kv')), 'the auth step writes no secret');
+  assert.ok(!calls.some(c => c.resource.startsWith('nightscout_kv')), 'the auth step writes no secret');
   assert.deepStrictEqual(fs.readdirSync(dir).sort(), [...before, 'vault-agent'].sort(), 'only its own completion record');
   assert.strictEqual(fs.statSync(path.join(dir, 'vault-agent/complete.json')).mode & 0o777, 0o600);
   assert.deepStrictEqual(await provision(options(dir)), { state: 'existing-vault-agent-provisioned' });
@@ -60,7 +59,7 @@ test('a restored copy from another namespace rebinds the role to this namespace'
   const moved = input({ NS_VAULT_K8S_AUTH: '1', NS_BOOTSTRAP_OUTPUT: dir, NS_VAULT_K8S_NAMESPACE: 'nightscout-restored',
     NS_VAULT_K8S_SERVICE_ACCOUNT: 'ns-cohort', NS_VAULT_K8S_AUDIENCE: 'vault', VAULT_ADDR: 'https://vault:8200' });
   assert.strictEqual((await provision(moved)).state, 'vault-agent-rebound');
-  const role = calls.find(c => c.resource === 'auth/kubernetes/role/nsdemo_vault_agent').body;
+  const role = calls.find(c => c.resource === 'auth/kubernetes/role/nightscout_vault_agent').body;
   assert.deepStrictEqual(role.bound_service_account_namespaces, ['nightscout-restored']);
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'vault-agent/complete.json'), 'utf8')).namespace, 'nightscout-restored');
   assert.strictEqual(fs.statSync(path.join(dir, 'vault-agent/complete.json')).mode & 0o777, 0o600);
@@ -72,11 +71,11 @@ test('a later start rewrites the agent policy from the api policy bootstrap conv
   const dir = state();
   fakeVault();
   await provision(options(dir));
-  const changed = 'path "nsdemo_transit/decrypt/tenant-data-*" { capabilities = ["update"] }\n# converged';
+  const changed = 'path "nightscout_transit/decrypt/tenant-data-*" { capabilities = ["update"] }\n# converged';
   const calls = fakeVault({ apiPolicy: changed });
   assert.deepStrictEqual(await provision(options(dir)), { state: 'existing-vault-agent-provisioned' });
   const writes = calls.filter(c => c.method !== 'GET');
-  assert.deepStrictEqual(writes.map(c => c.resource), ['sys/policies/acl/nsdemo_vault_agent']);
+  assert.deepStrictEqual(writes.map(c => c.resource), ['sys/policies/acl/nightscout_vault_agent']);
   assert.ok(writes[0].body.policy.startsWith(changed + '\n'), 'built from the current api policy');
   fs.rmSync(dir, { recursive: true, force: true });
 });

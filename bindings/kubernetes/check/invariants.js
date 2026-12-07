@@ -530,7 +530,7 @@ function checks (all, inventory, composeDir, envMain) {
     if (!Number.isSafeInteger(active) || active < 1 || active >= 3600) fail('activeDeadlineSeconds must be set and below the hourly period');
     if (spec.jobTemplate.spec.backoffLimit !== 0 || pod.restartPolicy !== 'Never') fail('a failed run is not retried inside the hour');
     if (pod.containers.length !== 1 || (pod.initContainers || []).length) fail('one container');
-    if (JSON.stringify(container.command) !== JSON.stringify(['node', 'scripts/seal-devicestatus.js', 'nsdemo_devicestatus', 'nsdemo_control'])) fail('command must be node scripts/seal-devicestatus.js <devicestatus namespace> <lifecycle namespace>');
+    if (JSON.stringify(container.command) !== JSON.stringify(['node', 'scripts/seal-devicestatus.js'])) fail('command must be node scripts/seal-devicestatus.js');
     const refs = Object.fromEntries((container.env || []).map(e => [e.name, e.valueFrom?.secretKeyRef]));
     for (const [name, key] of [['NS_DEVICESTATUS_SEAL_URI', 'ns_devicestatus_seal_uri'], ['NS_DEVICESTATUS_SEAL_OWNER_URI', 'ns_devicestatus_seal_owner_uri']]) {
       if (refs[name]?.name !== 'ns-config-seal' || refs[name]?.key !== key) fail(name + ' must come from Secret ns-config-seal key ' + key);

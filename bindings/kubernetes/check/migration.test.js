@@ -14,7 +14,6 @@ test('admin carries the move controller settings Compose gives it, and the cohor
   assert.equal(env.NS_MIGRATION_MULTITENANT_URL, 'http://api:1337');
   assert.equal(env.NS_MIGRATION_COMPARATOR, 'node bin/nightscout.js compare');
   assert.equal(env.NS_MIGRATION_LOADER, 'node deploy/multitenant/load-as-migration.js');
-  assert.equal(env.NS_STORAGE_KEYS_NAMESPACE, 'nsdemo_storage_keys');
   assert.ok(fs.existsSync(path.join(multitenant, 'load-as-migration.js')));
   // No connection string is rendered: the loader's target is read from ns_migration_pg in the process.
   assert.ok(!container.env.some(e => /^NS_LOAD_/.test(e.name)));
@@ -46,8 +45,8 @@ test('the seed writes the migration password and the admin document', { skip: !p
     fs.mkdirSync(path.join(app, 'deploy'), { recursive: true }); fs.mkdirSync(seed);
     fs.cpSync(multitenant, path.join(app, 'deploy/multitenant'), { recursive: true });
     for (const name of ['lib', 'migrations', 'node_modules', 'package.json']) fs.symlinkSync(path.resolve(process.env.NS_TEST_CORE, name), path.join(app, name));
-    execFileSync('node', [path.join(root, 'ops/seed.cjs')], { cwd: app, env: { ...process.env, NS_SEED_ROOT: seed, NS_STORAGE_KEYS_NAMESPACE: 'nsdemo_storage_keys' }, stdio: 'pipe' });
+    execFileSync('node', [path.join(root, 'ops/seed.cjs')], { cwd: app, env: { ...process.env, NS_SEED_ROOT: seed }, stdio: 'pipe' });
     assert.match(fs.readFileSync(path.join(seed, 'credentials/migration/migration'), 'utf8'), /^[a-f0-9]{64}\n$/);
-    assert.equal(new URL(fs.readFileSync(path.join(seed, 'roles/admin/ns_migration_pg'), 'utf8').trim()).username, 'nsdemo_migration');
+    assert.equal(new URL(fs.readFileSync(path.join(seed, 'roles/admin/ns_migration_pg'), 'utf8').trim()).username, 'ns_migration');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

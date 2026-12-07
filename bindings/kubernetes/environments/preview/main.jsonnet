@@ -4,7 +4,6 @@ local nightscout = import 'ns/nightscout.libsonnet';
 
 nightscout.new({
   namespace: 'nightscout-preview',
-  prefix: 'nsdemo',
   sourceCommit: std.extVar('NS_SOURCE_COMMIT'),
   images: {
     // Explicit artifact input. The historical stock image cannot run maintained CDC.

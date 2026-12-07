@@ -1,10 +1,9 @@
 // The device-status seal job (core contract C1(3) as amended 2026-11-30, C6(3) "device-status seal job",
 // ruled 2026-12-01). Always rendered: the hourly CronJob `devicestatus-seal` runs core's
-//   node scripts/seal-devicestatus.js <devicestatus namespace> <lifecycle namespace>
-// with two dedicated per-deployment logins that no other workload holds (compose/multitenant/seal.js):
-//   NS_DEVICESTATUS_SEAL_URI        <prefix>_seal_operator  tenant-bound; device-status serving grants and the
-//                                   one lifecycle read the generation fence makes
-//   NS_DEVICESTATUS_SEAL_OWNER_URI  <prefix>_seal_owner     a member of the table-owner role; the day-partition DDL
+//   node scripts/seal-devicestatus.js
+// with two dedicated logins that no other workload holds (compose/multitenant/seal.js, names in config.js LOGINS):
+//   NS_DEVICESTATUS_SEAL_URI        member of nightscout_seal_operator: tenant-bound, folds days under the seal lock
+//   NS_DEVICESTATUS_SEAL_OWNER_URI  member of nightscout_seal_owner, which core's job sets for the day-partition DDL
 // Both come from Secret ns-config-seal (scripts/secrets.sh) by reference into this Pod only. The provision Job
 // creates the two logins from ns-credentials-seal, which only it mounts.
 //   - schedule: hourly at minute 17 (C7(9): not :00, not a multiple of 5; the Compose loop uses the same minute,
@@ -58,7 +57,7 @@
               securityContext: template.securityContext,
               containers: [{
                 name: 'devicestatus-seal', image: base.image, imagePullPolicy: 'IfNotPresent', securityContext: base.securityContext,
-                command: ['node', 'scripts/seal-devicestatus.js', c.prefix + '_devicestatus', c.prefix + '_control'],
+                command: ['node', 'scripts/seal-devicestatus.js'],
                 env: [
                   { name: 'NS_DEVICESTATUS_SEAL_URI', valueFrom: ref('ns_devicestatus_seal_uri') },
                   { name: 'NS_DEVICESTATUS_SEAL_OWNER_URI', valueFrom: ref('ns_devicestatus_seal_owner_uri') },

@@ -97,7 +97,7 @@
       source + {
         initContainers: if agent then [source.initContainers[0]] else [],
         containers: [x + {
-          env: x.env + env + targets(role) + sliceEnv(role) + (if std.member(['api', 'evaluator', 'realtime'], role) then [{ name: 'NS_STORAGE_KEYS_NAMESPACE', value: c.storageKeysNamespace }] else []) + [x for x in plan.env(role) if !std.member([y.name for y in (if std.objectHas(c.roleEnv, role) then c.roleEnv[role] else [])], x.name)] + lab.roleEnv(c) + (if std.objectHas(c.roleEnv, role) then c.roleEnv[role] else []),
+          env: x.env + env + targets(role) + sliceEnv(role) + [x for x in plan.env(role) if !std.member([y.name for y in (if std.objectHas(c.roleEnv, role) then c.roleEnv[role] else [])], x.name)] + lab.roleEnv(c) + (if std.objectHas(c.roleEnv, role) then c.roleEnv[role] else []),
           ports: x.ports + [{ name: 'int-role', containerPort: $.ports[role] }],
         } + {
           // Core health endpoints on the role's private listener (lib/server/serve/role-health.js).
@@ -105,7 +105,7 @@
           // /healthz/ready: a boot waits for PostgreSQL, up and not ready, for as long as the outage
           // lasts (core datastore-wait.js, ruling 2026-12-02 (2)), and a startup probe on readiness
           // would kill it at the budget and start crash-loop back-off. Readiness gates traffic;
-          // catalogue verification runs once per deployment in the provision Job (bootstrap.js),
+          // the schema is installed once per deployment by the provision Job (bootstrap.js),
           // never on a probe (core C6(1)).
           startupProbe: { httpGet: { path: '/healthz/live', port: 'int-role' }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 180 },
           readinessProbe: { httpGet: { path: '/healthz/ready', port: 'int-role' }, periodSeconds: 2, timeoutSeconds: 3, failureThreshold: 30 },

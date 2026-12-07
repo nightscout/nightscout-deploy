@@ -25,8 +25,6 @@
   custodyName:: 'vault-unseal-custody',
   defaults:: {
     namespace: 'nightscout-preview',
-    // Deployment prefix of the plan (config.js layout()); PostgreSQL identities are <prefix>_<name>.
-    prefix: 'nsdemo',
     // Core commit the image is built from (the Compose tree's SOURCE.md).
     sourceCommit: null,  // required: 40 hex
     images: {
@@ -75,34 +73,14 @@
     profile: 'standard',
     resourceAccounting: 'requests-v1',
     tenantCount: 2,
-    // Provision Job deadline. With migration.largestRelationBytes declared and no authored value here,
-    // the deadline is the larger of this default and the migration budget (below).
+    // Provision Job deadline.
     provisionDeadlineSeconds: 900,
-    // Catalogue migration budget for a restored database. largestRelationBytes: heap bytes of the
-    // largest relation a migration statement may scan or index (null: nothing is derived and the
-    // render is unchanged). Then, unless migrationIndexBuildTimeoutMs is authored,
-    //   index build timeout = max(60 s, ceil(largestRelationBytes / buildBytesPerSecond x safetyFactor))
-    // and the provision Job needs the larger timeout x longStatements + otherStepsSeconds.
-    // buildBytesPerSecond is the one measured rate (2026-11-24, 10k-tenant restore: a partial index
-    // over a 13,110,624,256-byte heap in 59.613 s, 219.9 MB/s, on that run's PostgreSQL node); refit it
-    // for other storage. safetyFactor, longStatements and otherStepsSeconds are declared, not measured.
-    migration: {
-      largestRelationBytes: null,
-      buildBytesPerSecond: 220000000,
-      safetyFactor: 3,
-      longStatements: 1,
-      otherStepsSeconds: 300,
-    },
     imagePullSecrets: [],
     placement: {},
     placementByWorkload: {},
     // Extra environment rows per application role (api, evaluator, realtime, tenant-admin),
     // appended after the binding's own rows: diagnostics and profiling switches only.
     roleEnv: {},
-    // Lean clinical storage (core increment 2): the explicitly named installation key schema shared by
-    // entries and treatments. mandatory (core contract C3(3)); the name is passed to the
-    // bootstrap and to the api, evaluator and realtime as NS_STORAGE_KEYS_NAMESPACE.
-    storageKeysNamespace: 'nsdemo_storage_keys',
     // PostgreSQL data checksums at initdb (decision fixture-data-checksums, 2026-11-25): storage corruption is then
     // detected by PostgreSQL when it reads a page. null: on for lab and capacity renders (profile
     // 'existing-capacity' or labMetrics enabled), off otherwise, so the standard (production) render is unchanged.
@@ -227,33 +205,11 @@
     local sizing = $.postgresSizing(c),
     local authoredStorage = std.objectHas(overrides, 'storage') && std.isObject(overrides.storage) && std.objectHas(overrides.storage, 'postgres'),
     local postgresClaim = if sizing.claim != null && !authoredStorage then sizing.claim else c.storage.postgres,
-    local m = { largestRelationBytes: null } + c.migration,
-    local positive(x) = std.isNumber(x) && x > 0,
     local whole(x) = std.isNumber(x) && x == std.floor(x),
-    assert (m.largestRelationBytes == null || (whole(m.largestRelationBytes) && m.largestRelationBytes >= 0)) &&
-           positive(m.buildBytesPerSecond) && std.isNumber(m.safetyFactor) && m.safetyFactor >= 1 &&
-           whole(m.longStatements) && m.longStatements >= 1 && whole(m.otherStepsSeconds) && m.otherStepsSeconds >= 0 :
-           'migration needs largestRelationBytes null or a non-negative integer, a positive buildBytesPerSecond, safetyFactor >= 1, longStatements >= 1 and otherStepsSeconds >= 0',
     local authoredTimeout = std.get(c, 'migrationStatementTimeoutMs', null),
-    local derivedTimeout = if m.largestRelationBytes == null then null
-                           else 1000 * std.max(60, std.ceil(m.largestRelationBytes / m.buildBytesPerSecond * m.safetyFactor)),
     assert authoredTimeout == null || (whole(authoredTimeout) && authoredTimeout >= 1 && authoredTimeout <= 600000) :
            'migrationStatementTimeoutMs must be an integer from 1 to 600000',
-    local indexTimeout = std.get(c, 'migrationIndexBuildTimeoutMs', derivedTimeout),
-    assert indexTimeout == null || (whole(indexTimeout) && indexTimeout >= 1 && indexTimeout <= 86400000) :
-           'migrationIndexBuildTimeoutMs must be an integer from 1 to 86400000',
-    assert derivedTimeout == null || (indexTimeout != null && indexTimeout >= derivedTimeout) :
-           'migrationIndexBuildTimeoutMs is below the ' + derivedTimeout + ' ms derived from migration.largestRelationBytes',
-    local migrationTimeout = std.max(if indexTimeout == null then 0 else indexTimeout,
-                                     if authoredTimeout == null then 0 else authoredTimeout),
-    local provisionRequired = if migrationTimeout == 0 then null
-                              else std.ceil(migrationTimeout / 1000) * m.longStatements + m.otherStepsSeconds,
-    local authoredDeadline = std.objectHas(overrides, 'provisionDeadlineSeconds') && overrides.provisionDeadlineSeconds != null,
-    local provisionDeadline = if provisionRequired == null || authoredDeadline then c.provisionDeadlineSeconds
-                              else std.max(c.provisionDeadlineSeconds, provisionRequired),
-    assert provisionRequired == null || provisionDeadline >= provisionRequired :
-           'provisionDeadlineSeconds ' + provisionDeadline + ' is below the ' + provisionRequired + ' s the provision Job needs (migration statement timeout ' +
-           migrationTimeout + ' ms x ' + m.longStatements + ' + other steps ' + m.otherStepsSeconds + ' s)',
+    local provisionDeadline = c.provisionDeadlineSeconds,
     assert std.isNumber(maxConnections) && maxConnections == std.floor(maxConnections) &&
            maxConnections > clinicalReserved + superuserReserved && maxConnections <= 262143 :
            // 262143 is PostgreSQL's MAX_BACKENDS (2^18 - 1), the limit the server itself enforces; no fixed cap of our own
@@ -262,7 +218,6 @@
     assert std.isString(c.sourceCommit) && std.length(c.sourceCommit) == 40 && std.length([x for x in std.stringChars(c.sourceCommit) if !std.member(std.stringChars('0123456789abcdef'),x)]) == 0 : 'sourceCommit must be the full 40-hex commit',
     assert std.isString(c.images.app) && std.length(std.split(c.images.app, '@')) == 2 && std.startsWith(std.split(c.images.app, '@')[1], 'sha256:') && std.length(std.split(c.images.app, '@')[1]) == 71 : 'images.app requires an immutable manifest digest',
     assert std.isString(c.images.postgres) && std.length(std.split(c.images.postgres, '@')) == 2 && std.startsWith(std.split(c.images.postgres, '@')[1], 'sha256:') && std.length(std.split(c.images.postgres, '@')[1]) == 71 : 'images.postgres requires an explicit maintained PostgreSQL image digest',
-    assert c.prefix == 'nsdemo' : 'source bootstrap supports only prefix nsdemo',
 
     local uid = 1000,
     local part = 'nightscout-multitenant',
@@ -366,7 +321,7 @@
           }
         }
       }
-    ||| % { role: c.prefix + '_vault_agent' },
+    ||| % { role: 'nightscout_vault_agent' },
 
     local vaultHcl = |||
       disable_mlock = true
@@ -666,12 +621,10 @@
                   { name: 'NS_MIGRATION_MULTITENANT_URL', value: 'http://api:1337' },
                   { name: 'NS_MIGRATION_COMPARATOR', value: 'node bin/nightscout.js compare' },
                   // The cohort history load (core C6(3), ruled 2026-12-01): admin's child, writing as the migration
-                  // login. The wrapper takes its target from ns_migration_pg and core's layout (hence the storage
-                  // keys schema, as Compose's admin has it); no connection string is rendered. Archives go to a
+                  // login. The wrapper takes its target from ns_migration_pg; no connection string is rendered. Archives go to a
                   // disk-backed scratch volume; each cohort tenant's root secret (<id>) and legacy environment
                   // (<id>.json) come from the optional Secret ns-migration-cohort, which the operator creates.
                   { name: 'NS_MIGRATION_LOADER', value: 'node deploy/multitenant/load-as-migration.js' },
-                  { name: 'NS_STORAGE_KEYS_NAMESPACE', value: c.storageKeysNamespace },
                   { name: 'NS_MIGRATION_OUTPUT_DIR', value: '/run/ns-migration-out' },
                   { name: 'NS_MIGRATION_CREDENTIALS_DIR', value: '/run/ns-migration-cohort' },
                   { name: 'NS_MIGRATION_SETTINGS_DIR', value: '/run/ns-migration-cohort' },
@@ -881,8 +834,6 @@
                   { name: 'NS_INPUT_TRANSPORT', value: c.inputTransport },
                 ] + (if authoredTimeout == null then [] else [
                   { name: 'NS_MIGRATION_STATEMENT_TIMEOUT_MS', value: std.toString(authoredTimeout) },
-                ]) + (if indexTimeout == null then [] else [
-                  { name: 'NS_MIGRATION_INDEX_BUILD_TIMEOUT_MS', value: std.toString(indexTimeout) },
                 ]) + (if c.slices.evaluator > 1 then [
                   { name: 'NS_EVALUATOR_WORKERS', value: std.toString(c.slices.evaluator) },
                 ] else []) + [
@@ -891,8 +842,6 @@
                   { name: 'NS_POSTGRES_DATABASE', value: 'nightscout_compose_test' },
                   { name: 'NS_POSTGRES_PASSWORD_FILE', value: '/run/secrets/postgres-password' },
                   { name: 'NS_CREDENTIALS_DIR', value: '/run/ns-credentials' },
-                ] + [
-                  { name: 'NS_STORAGE_KEYS_NAMESPACE', value: c.storageKeysNamespace },
                 ]),
                 // After bootstrap has initialized and unsealed Vault: copy the unseal key, alone, from the Job's state into the Secret
                 // the vault sidecar mounts (ops/vault-unseal-custody.js). The cluster's CA replaces the demo CA for this step only.
@@ -1001,7 +950,6 @@
     // ---------------------------------------------------------------- inventory (not applied)
     // Rendering facts check/invariants.js reads. Tanka ignores non-manifests.
     inventory:: {
-      prefix: c.prefix,
       sourceCommit: c.sourceCommit,
       slices: c.slices,
       connectionBudget: plan,
@@ -1138,7 +1086,6 @@
         [if (import 'lab-metrics.libsonnet').enabled(c) then 'labMetrics']: { enabled: true, images: (import 'lab-metrics.libsonnet').settings(c).images },
         profile: c.profile,
         postgresDataChecksums: $.postgresDataChecksums(c),
-        storageKeysNamespace: c.storageKeysNamespace,
         apiReplicas: c.apiReplicas,
         inputTransport: c.inputTransport,
         [if (import 'edge-configuration.libsonnet').selected(c.edge) then 'edgeConfiguration']: (import 'edge-configuration.libsonnet').record(c.edge),

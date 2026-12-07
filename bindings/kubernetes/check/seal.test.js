@@ -30,7 +30,7 @@ test('the CronJob: hourly at minute 17, one run at a time, deadlines under the p
   assert.equal(job.spec.jobTemplate.spec.activeDeadlineSeconds, 1800);
   assert.equal(job.spec.jobTemplate.spec.backoffLimit, 0);
   const c = job.spec.jobTemplate.spec.template.spec.containers[0];
-  assert.deepEqual(c.command, ['node', 'scripts/seal-devicestatus.js', 'nsdemo_devicestatus', 'nsdemo_control']);
+  assert.deepEqual(c.command, ['node', 'scripts/seal-devicestatus.js']);
   assert.deepEqual(c.env.map(e => [e.name, e.valueFrom.secretKeyRef.name, e.valueFrom.secretKeyRef.key]), [
     ['NS_DEVICESTATUS_SEAL_URI', 'ns-config-seal', 'ns_devicestatus_seal_uri'], ['NS_DEVICESTATUS_SEAL_OWNER_URI', 'ns-config-seal', 'ns_devicestatus_seal_owner_uri']]);
   // The decorated job carries the binding's identity and the app image, like every workload.

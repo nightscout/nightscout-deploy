@@ -10,7 +10,7 @@ function main (env = process.env) {
   const binding = path.join(app, 'deploy/multitenant');
   const seed = require(path.join(binding, 'credentials')).seed;
   seed(credentials);
-  // vcpool (opt-in): its two logins and Vault token id, before render writes its role document.
+  // vcpool (opt-in): its login and Vault token id, before render writes its role document.
   if (env.NS_VCPOOL === '1') require(path.join(binding, 'vcpool')).seed(credentials);
   // The device-status seal job's two logins (always): ns-credentials-seal for provisioning, ns-config-seal for the CronJob.
   require(path.join(binding, 'seal')).seed(credentials);

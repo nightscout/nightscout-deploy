@@ -14,7 +14,7 @@ function main (env = process.env) {
   require('node:fs').mkdirSync(credentials, { recursive: true, mode: 0o700 });
   const added = seal.addSeed(credentials);
   const input = render.input({ ...env, NS_CREDENTIALS_DIR: credentials, NS_RENDER_OUTPUT: output });
-  const rendered = seal.render({ output, credentials, l: require(path.join(binding, 'config')).layout(), postgres: input.postgres, write: render.write });
+  const rendered = seal.render({ output, credentials, postgres: input.postgres, write: render.write });
   return { ...added, documents: rendered };
 }
 if (require.main === module) {

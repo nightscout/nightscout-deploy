@@ -3,7 +3,7 @@
 
 // Kubernetes counterpart of ../../compose/vault-agent/vault-agent-bootstrap.js. Runs in the
 // application image as the last step of the provision Job, after bootstrap.js, with the Job's own
-// state at /state (Vault initialization custody and layout). It never prints a credential and
+// state at /state (Vault initialization custody). It never prints a credential and
 // writes no role document: the api documents were rendered before apply with the Agent sink as
 // their token file (ops/render-documents.cjs, decision provisioning-secrets-in).
 //
@@ -47,10 +47,9 @@ async function provision ({ vault, output, ttl, maxTtl, namespace, serviceAccoun
   // A restored fixture copy carries the source namespace's binding; rebind it to this one.
   const prior = fs.existsSync(completeFile) ? readPrivateJson(completeFile) : null;
   const rootToken = readPrivateJson(path.join(bootstrapDir, 'vault-init.json')).root_token;
-  const layout = readPrivateJson(path.join(bootstrapDir, 'layout.json'));
-  if (typeof rootToken !== 'string' || !rootToken || typeof layout.prefix !== 'string') throw fail('IMPORTED_BOOTSTRAP_STATE_INVALID');
-  // Same role and policy names as the Compose step; agent.hcl names the role.
-  const roleName = layout.prefix + '_vault_agent', policyName = layout.prefix + '_vault_agent';
+  if (typeof rootToken !== 'string' || !rootToken) throw fail('IMPORTED_BOOTSTRAP_STATE_INVALID');
+  // Same role and policy names as the Compose step (vault-agent-bootstrap.js ROLE); agent.hcl names the role.
+  const roleName = 'nightscout_vault_agent', policyName = 'nightscout_vault_agent';
   async function request (resource, body, method = body === undefined ? 'GET' : 'POST', { accept = [] } = {}) {
     const response = await fetch(vault.origin + '/v1/' + resource, { method, headers: { 'Content-Type': 'application/json', 'X-Vault-Token': rootToken },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }), redirect: 'manual', signal: AbortSignal.timeout(10000) });
@@ -59,7 +58,8 @@ async function provision ({ vault, output, ttl, maxTtl, namespace, serviceAccoun
     const text = await response.text();
     return text ? JSON.parse(text) : {};
   }
-  const policy = await request('sys/policies/acl/' + layout.prefix + '_api');
+  // The api token's policy as Compose's registry-bootstrap.js writes it (config.js policy('api')).
+  const policy = await request('sys/policies/acl/nightscout_api');
   if (typeof policy?.data?.policy !== 'string' || !policy.data.policy) throw fail('IMPORTED_TENANT_POLICY_MISSING');
   // The deployment signing secret is not in Vault (decision deployment-signing-secret): it is the
   // Secret ns-signing-secret, mounted into the issuing roles. The Agent renders only the token.

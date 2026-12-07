@@ -28,7 +28,7 @@ seed=$(printf '%s\\n' "$@" | grep -o '^[^:]*:/seed$' | cut -d: -f1)
 cd ${app} && NS_SEED_ROOT=$seed exec node ${path.join(root, 'ops/seal-seed.cjs')}
 `, { mode: 0o755 });
     const r = spawnSync('bash', [path.join(root, 'scripts/secrets.sh'), 'seal-seed', 'ns', 'image'], {
-      encoding: 'utf8', env: { PATH: bin + ':' + process.env.PATH, NS_KUBE_CONTEXT: 'ctx', NS_RUN_ID: 'run-1', NS_STORAGE_KEYS_NAMESPACE: 'nsdemo_storage_keys' } });
+      encoding: 'utf8', env: { PATH: bin + ':' + process.env.PATH, NS_KUBE_CONTEXT: 'ctx', NS_RUN_ID: 'run-1' } });
     return { r, created: fs.readdirSync(state).filter(name => !existing.includes(name)).sort(), calls: fs.readFileSync(calls, 'utf8') };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
