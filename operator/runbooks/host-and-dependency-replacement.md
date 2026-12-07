@@ -54,9 +54,7 @@ What to do:
 1. Wait for the health commands, then verify with a real tenant request. The container health
    status shown by `docker ps` lags the health command (interval times retries, about a minute in
    this binding), so a short restart may never show `unhealthy` there.
-2. Read every tenant's unfinished-operation count ([role-death-mid-operation.md](role-death-mid-operation.md)):
-   a request that was in flight when PostgreSQL went away leaves its record unfinished, and a
-   tenant-local restore is refused while it remains.
+2. Read every tenant's window ([role-death-mid-operation.md](role-death-mid-operation.md)).
 3. A tenant-local restore that was running across the outage is refused. Start it again.
 
 **With an older core** (rehearsed three times on 2026-11-12): the API role's container health check
@@ -144,8 +142,8 @@ may be unavailable, as described in [the recovery introduction](README.md).
 5. Confirm the Agent has produced a current token and the selected API can
    perform its actual authorized key operation. An old token retained in an
    environment or a file is not a fallback. Verify a healthy independent tenant,
-   current clinical data/history, pending work and due work. Re-check each
-   unfinished tenant operation before resuming a restore.
+   current clinical data/history, pending work and due work. Re-read the
+   tenant's window before resuming a restore.
 6. Record the outage interval, which requests/effects were refused, recovered
    accepted and completed positions, and the independent other-tenant oracle.
    Do not call those elapsed observations an availability or data-loss bound

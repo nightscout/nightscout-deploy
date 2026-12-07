@@ -46,30 +46,25 @@ The operator uses its own private pool of one connection. The earlier cohort and
   identifier (a UUID); public names point at it.
 - **Held closed**: the tenant's lifecycle window is `suspended`. Its requests and sockets are refused
   and its evaluator and realtime output stay empty. Other tenants keep working.
-- **Unfinished operation**: a durable marker a role writes when it starts work for a tenant and
-  finishes when the work completes. A role that is killed leaves its markers unfinished.
 - **Cold backup**: a copy taken with every container stopped.
 
 ## Reading the persisted state
 
 Every runbook starts and ends here. These are read-only, run as the database administrator inside the
 PostgreSQL container (`drills/stack.sh compose exec -T postgres psql -U postgres -d nightscout_compose_test`).
-`<prefix>` is the deployment's schema prefix (`nsdemo` in the synthetic binding).
+Every table is in the schema `nightscout`.
 
 ```sql
 -- Is the tenant open? phase is 'active' or 'suspended'; a claim and digest mean a restore owns it.
 SELECT tenant_id, phase, generation, claim_id IS NOT NULL AS claimed, artifact_digest
-  FROM <prefix>_control.tenant_lifecycle_windows WHERE tenant_id = '<tenant>';
+  FROM nightscout.tenant_lifecycle_windows WHERE tenant_id = '<tenant>';
 -- How far did the last restore get? suspended -> restored -> activated
 SELECT claim_id, generation, state, started_at, restored_at, activated_at
-  FROM <prefix>_control.tenant_lifecycle_restore_audit WHERE tenant_id = '<tenant>' ORDER BY started_at DESC LIMIT 3;
--- Work that never reported finishing, and that no operator has cleared.
-SELECT count(*) FROM <prefix>_control.tenant_lifecycle_operations o WHERE tenant_id = '<tenant>' AND NOT finished
-   AND NOT EXISTS (SELECT 1 FROM <prefix>_control.tenant_lifecycle_operation_clearance c WHERE c.operation_id = o.operation_id);
+  FROM nightscout.tenant_lifecycle_restore_audit WHERE tenant_id = '<tenant>' ORDER BY started_at DESC LIMIT 3;
 -- Was a closed tenant reopened by an operator? before-data or data-replaced, one row per restore claim.
-SELECT claim_id, interrupted, resumed_at FROM <prefix>_control.tenant_lifecycle_restore_resume WHERE tenant_id = '<tenant>';
+SELECT claim_id, interrupted, resumed_at FROM nightscout.tenant_lifecycle_restore_resume WHERE tenant_id = '<tenant>';
 -- Is the tenant admitted at all?
-SELECT tenant_id, state FROM <prefix>_registry.tenant_registry WHERE tenant_id = '<tenant>';
+SELECT tenant_id, state FROM nightscout.tenant_registry WHERE tenant_id = '<tenant>';
 ```
 
 `drills/precheck.sh <tenant>` reads the same facts and says whether a tenant-local restore may be started.
@@ -116,7 +111,7 @@ At each of these the procedure ends and a person decides. They are the same on e
 
 Rehearsed 2026-11-13 on the synthetic Compose binding with core branch `claude/restore-resume-20261113`
 (`drills/drill-restore-resume.sh`, then four interruption kinds; two since 2026-12-02, when the two serving-role
-kinds were deleted with the retired restore acknowledgement; `drills/drill-orphaned-operations.sh`).
+kinds were deleted with the retired restore acknowledgement).
 The two commands run in the private operator container, like `restore`:
 
 ```bash
@@ -138,7 +133,7 @@ drills/stack.sh ops demo node -r ./deploy/multitenant/load-env.js deploy/multite
 4. `resume --claim <claimId>`, with the claim `inspect` printed. A refusal leaves the tenant closed
    and changes nothing; read the code and stop.
 5. Read the persisted state again: the window is `active`, the restore audit row is unchanged, and
-   `<prefix>_control.tenant_lifecycle_restore_resume` has one row for the claim. Check the tenant
+   `nightscout.tenant_lifecycle_restore_resume` has one row for the claim. Check the tenant
    answers, then tell its users.
 
 Other tenants are not touched by any of these steps: in the rehearsal the other tenant wrote while

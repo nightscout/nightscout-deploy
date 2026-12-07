@@ -36,7 +36,6 @@ backup directories hold synthetic data and the synthetic deployment's credential
 | `drill-whole-deployment-recovery.sh <backup-dir>` | stop conditions 1 and 2, backup-and-restore D | deployment healthy at the backup instant |
 | `drill-restore-interruption.sh operator-death-in-transaction\|operator-death-after-data-commit` | role death | **tenant A held closed** |
 | `drill-restore-resume.sh <the same two modes>` | role death | runs the interruption, then `inspect` and `resume`: tenant open |
-| `drill-orphaned-operations.sh` | role death | unfinished records reported, restore completed without clearance: tenant open |
 | `drill-operation-death.sh export\|ownership-admin-death\|ownership-lost-acknowledgement` | role death, lost acknowledgement | deployment healthy |
 | `drill-operation-death.sh provision-admin-death\|provision-lost-acknowledgement` | role death, lost acknowledgement | tenants admitted without root custody (stop condition 4) |
 | `drill-dependency-restart.sh api-death\|vault-restart\|postgres-restart` | host and dependency replacement | deployment healthy |

@@ -14,23 +14,20 @@ what you may do. "Retry" always means the same request with the same identifiers
 | a serving role (API, realtime, evaluator, tenant-admin), during a tenant restore | nothing for the restore: it does not wait on serving roles, completes and reopens the tenant (observed 2026-12-02 with realtime killed, and with realtime paused, while the restore was held) | restart the role; it reads the tenant's new generation and drops what it had cached | |
 | the restore operator, inside the data transaction | tenant **held closed**; restored rows not committed (audit `suspended`) | `inspect` and `resume` ([README.md](README.md#a-tenant-held-closed-by-an-interrupted-restore)): `before-data` | run the restore again (refused, `LIFECYCLE_RESTORE_ALREADY_SUSPENDED`); reopen by hand |
 | the restore operator, after the data commit | tenant **held closed**; restored rows **are** committed (audit `restored`) | `inspect` and `resume`: `data-replaced`. The restore advanced the tenant's generation when it closed the tenant; each role drops what it cached when it sees that generation | as above |
-| the API role, with requests in flight | the tenant serves again once the role restarts; **unfinished operation markers remain** and are reported by `inspect` | restart the role; a tenant-local restore drains in-flight transactions and does not need the markers cleared | edit or delete the markers by hand |
+| the API role, with requests in flight | the tenant serves again once the role restarts; the requests in flight were rolled back | restart the role; a tenant-local restore drains in-flight transactions | none needed |
 
 ## After any role death
 
 Realtime workers are decided to restart on their own (`realtime-automatic-recovery`); in this binding
-no role does yet. Steps 2 to 5 apply either way: an automatic restart brings the process back, not
+no role does yet. Steps 2 to 4 apply either way: an automatic restart brings the process back, not
 the tenant that a restore had closed.
 
 1. Restart the dead role (`stack.sh compose up -d --wait <role>`).
-2. For every tenant: read the window and the unfinished-operation count.
-3. A tenant that is `active` with zero unfinished operations needs nothing more.
-4. A tenant that is `active` with unfinished operations is serving. The markers are still there
-   after the role restarts. They do not block a tenant-local restore: the restore suspends the
-   tenant and waits for in-flight transactions, and a killed role's transactions are already gone
-   (decision `restore-suspend-drain-replace`; read-derived from core `cd05701d`, not yet re-rehearsed
-   with `drill-orphaned-operations.sh`).
-5. A tenant that is `suspended` is at stop condition 1: follow [README.md](README.md#a-tenant-held-closed-by-an-interrupted-restore). The other tenants keep
+2. For every tenant: read the window.
+3. A tenant that is `active` is serving. A tenant-local restore suspends the tenant and waits for
+   in-flight transactions, and a killed role's transactions are already gone (decision
+   `restore-suspend-drain-replace`).
+4. A tenant that is `suspended` is at stop condition 1: follow [README.md](README.md#a-tenant-held-closed-by-an-interrupted-restore). The other tenants keep
    working (rehearsed in every mode: another tenant completes a write while the first is held, and after).
 
 ## While a tenant is held closed
@@ -39,4 +36,4 @@ Its users see nothing from this site. Tell them so, and to use their CGM's or pu
 alarms. Then make the stop-condition decision in [README.md](README.md); do not let it sit.
 
 Drills: `drill-operation-death.sh` (export, provisioning, ownership), `drill-restore-interruption.sh`
-(the two restore-operator deaths), `drill-orphaned-operations.sh`.
+(the two restore-operator deaths).

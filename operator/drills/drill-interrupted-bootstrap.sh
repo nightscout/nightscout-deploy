@@ -19,9 +19,9 @@ interrupted)
   "$stack" compose up -d --no-build --pull never --wait --wait-timeout 90 postgres vault >/dev/null 2>&1
   ( "$stack" compose --profile ops run --rm --name "$NS_DRILL_PROJECT-bootstrap" bootstrap >/dev/null 2>&1 || true ) &
   # Kill once the run has recorded its start and created at least three application schemas.
-  n=0; until [ -e "$state/bootstrap/started.json" ] && [ "$(sql "SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'nsdemo\_%'" 2>/dev/null || echo 0)" -ge 3 ]; do n=$((n+1)); [ $n -gt 600 ] && break; sleep 0.05; done
+  n=0; until [ -e "$state/bootstrap/started.json" ] && [ "$(sql "SELECT count(*) FROM pg_namespace WHERE nspname='nightscout'" 2>/dev/null || echo 0)" -ge 3 ]; do n=$((n+1)); [ $n -gt 600 ] && break; sleep 0.05; done
   docker kill "$NS_DRILL_PROJECT-bootstrap" >/dev/null 2>&1 || true; wait || true
-  schemas=$(sql "SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'nsdemo\_%'")
+  schemas=$(sql "SELECT count(*) FROM pg_namespace WHERE nspname='nightscout'")
   printf '{"drill":"%s","step":"schemas-at-death","observed":%s}\n' "$drill" "$schemas"
   step killed-part-way "\"$( [ -e "$state/bootstrap/started.json" ] && [ ! -e "$state/bootstrap/complete.json" ] && [ "$schemas" -ge 1 ] && echo yes || echo no)\"" '"yes"'
   step no-role-credentials-issued "\"$( [ -e "$state/api/env.json" ] || [ -e "$state/admin/env.json" ] && echo issued || echo none)\"" '"none"'

@@ -12,7 +12,7 @@ There are two different restores. Choose by what was lost.
 | other tenants | keep working throughout; nothing of theirs changes | return to the backup instant with everyone else |
 | history | moves **forward**: changed records get new server timestamps, records made after the export become deletion records, so a client that syncs incrementally converges | is **replaced**: clients that synced after the backup hold records the server no longer has |
 | keys, credentials, access, settings | stay current; not taken from the artifact | return to the backup instant |
-| needs | the tenant open, no unfinished operations, every cohort role healthy | every container stopped |
+| needs | the tenant open, every cohort role healthy | every container stopped |
 
 ## A. Export one tenant (take the artifact)
 
@@ -31,9 +31,8 @@ unfinished write, not an artifact: leave it for inspection and never rename it i
 
 Tell the tenant's users first: the site is closed for the length of the restore.
 
-1. **Pre-check.** `drills/precheck.sh <tenant>` must print `"start":true`. It reports the
-   unfinished-operation count for information only; the restore drains in-flight transactions
-   itself. If it reports `TENANT_WINDOW_NOT_ACTIVE`, stop and
+1. **Pre-check.** `drills/precheck.sh <tenant>` must print `"start":true`. The restore drains
+   in-flight transactions itself. If it reports `TENANT_WINDOW_NOT_ACTIVE`, stop and
    follow [README.md](README.md#a-tenant-held-closed-by-an-interrupted-restore). A restore that is
    interrupted after it closed the tenant leaves it closed until an operator resumes it.
 2. **Restore.** `... restore.js restore --tenant <tenant> --directory /run/ns-artifacts --digest <digest>`.
@@ -113,7 +112,7 @@ the backup is gone afterwards (`drill-whole-deployment-recovery.sh`). A person a
    start in order. Every role healthy.
 6. **Verify history, separately.** The history reply for a tenant matches what it was at the backup.
 7. Confirm every restored tenant is registered: the count of `active` rows in
-   `<prefix>_registry.tenant_registry` is what it was at the backup, and no tenant has stored rows
+   `nightscout.tenant_registry` is what it was at the backup, and no tenant has stored rows
    without a registry entry ([README.md](README.md), "Does a restore register the tenant?").
 8. Read the persisted state for any tenant that was closed before: its window is as it was **at the
    backup instant**. A backup taken while a tenant was held closed restores it held closed.

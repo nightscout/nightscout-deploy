@@ -12,11 +12,11 @@ batch() { # prefix, count -> private add.json for the lab client
   chmod 0600 "$state/primer/add.json"
 }
 custody() { node -e 'const fs=require("node:fs");const rows=fs.existsSync(process.argv[1])?JSON.parse(fs.readFileSync(process.argv[1],"utf8")).tenants:[];process.stdout.write(String(rows.filter(r=>r.id.startsWith(process.argv[2])&&r.dataToken).length))' "$state/primer/tenants.json" "$1"; }
-incomplete() { sql "SELECT count(*) FROM nsdemo_registry.tenant_registry r WHERE r.tenant_id::text LIKE '$1%' AND (r.state<>'active'
-  OR NOT EXISTS (SELECT 1 FROM nsdemo_registry.tenant_registry_hosts h WHERE h.tenant_id=r.tenant_id)
-  OR NOT EXISTS (SELECT 1 FROM nsdemo_registry.tenant_registry_keys k WHERE k.tenant_id=r.tenant_id)
-  OR NOT EXISTS (SELECT 1 FROM nsdemo_control.tenant_lifecycle_windows w WHERE w.tenant_id=r.tenant_id AND w.phase='active')
-  OR NOT EXISTS (SELECT 1 FROM nsdemo_clock.tenant_write_clock c WHERE c.tenant_id=r.tenant_id))"; }
+incomplete() { sql "SELECT count(*) FROM nightscout.tenant_registry r WHERE r.tenant_id::text LIKE '$1%' AND (r.state<>'active'
+  OR NOT EXISTS (SELECT 1 FROM nightscout.tenant_registry_hosts h WHERE h.tenant_id=r.tenant_id)
+  OR NOT EXISTS (SELECT 1 FROM nightscout.tenant_registry_keys k WHERE k.tenant_id=r.tenant_id)
+  OR NOT EXISTS (SELECT 1 FROM nightscout.tenant_lifecycle_windows w WHERE w.tenant_id=r.tenant_id AND w.phase='active')
+  OR NOT EXISTS (SELECT 1 FROM nightscout.tenant_write_clock c WHERE c.tenant_id=r.tenant_id))"; }
 settle() { local last=-1 now; while now=$(registry_count "$1"); [ "$now" != "$last" ]; do last=$now; sleep 2; done; echo "$now"; }
 admin_up() { "$stack" compose up -d --no-build --pull never --wait --wait-timeout 90 admin >/dev/null 2>&1; }
 
@@ -62,7 +62,7 @@ provision-lost-acknowledgement|provision-admin-death)
   step all-requested-admitted-after-retry "$(registry_count "$prefix")" "$count"
   step no-half-admitted-tenant-after-retry "$(incomplete "$prefix")" 0
   step custody-only-for-tenants-created-by-retry "$(custody "$prefix")" $((count - committed))
-  step seed-tenant-unaffected "$(sql "SELECT count(*) FROM nsdemo_registry.tenant_registry WHERE state='active' AND tenant_id::text NOT LIKE '$prefix%'")" "${NS_DRILL_OTHER_TENANTS:-2}"
+  step seed-tenant-unaffected "$(sql "SELECT count(*) FROM nightscout.tenant_registry WHERE state='active' AND tenant_id::text NOT LIKE '$prefix%'")" "${NS_DRILL_OTHER_TENANTS:-2}"
   rm -f "$state/primer/add.json"
   # The batch's rows are not operator inputs: every later ops call republishes the roster and refuses a row
   # without a data token (a tenant answered `existing` is saved from its JWT alone), so drop them here.

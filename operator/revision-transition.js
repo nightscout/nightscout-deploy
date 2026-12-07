@@ -43,27 +43,6 @@ function sourceIdentity(source) {
   }
 }
 
-// Fixed ordinary binding inventory; no schema discovery, caller DDL or wildcard
-// extension. The registry remains operational and travels in the cold backup.
-const need = (value, code) => { if (!value) throw fail(code); };
-function ordinaryAdmission(root,libraryRoot=root){
- const config=require(path.join(root,'deploy/multitenant/config')),common=require(path.join(libraryRoot,'lib/tenant-operations/common')),ops=require(path.join(libraryRoot,'lib/tenant-operations/catalogues'));
- const found=ops.discoverCatalogues(root),layout=config.layout(),namespaces={},selection={},extensions=[];
- const aliases={control:'lifecycle',rt_checkpoint:'checkpoint',eval_checkpoint:'evaluator_checkpoint',alarm:'alarm_suppression',outbox:'notification_outbox',display_settings:'tenant_settings'};
- for(const [key,candidate]of Object.entries(config.catalogues())){
-  need(key!=='pool','REVISION_ADMISSION_PROFILE');if(key==='registry')continue;
-  const kind=aliases[key]||key;
-  if(key==='control'){namespaces[kind]=layout.namespaces[key];continue;}
-  const matches=found.filter(row=>common.canonical(row.candidate)===common.canonical(candidate));need(matches.length===1,'REVISION_ADMISSION_CATALOGUE');namespaces[kind]=layout.namespaces[key];
-  if(['alarm','outbox'].includes(key))extensions.push({kind,candidatePath:matches[0].file,candidateDigest:common.sha256(common.canonical(candidate)),tables:ops.createdTables(candidate)});else if(key!=='control')selection[kind]=matches[0].file;
- }
- const native=config.nativeSelection?.(layout.prefix);
- return {root,namespaces,selection,extensions,...(native?{nativeSelection:native,notificationBindings:[{namespace:layout.namespaces.outbox,consumer:require(path.join(root,'lib/server/serve/deployment-settings')).IDENTITY.realtimeConsumer}]}:{}),instances:[{kind:'evaluator_checkpoint',of:'checkpoint'}]};
-}
-function admission(root, libraryRoot = root) {
-  return ordinaryAdmission(root, libraryRoot);
-}
-
 function stopped(plan, run = args => execFileSync('docker', args, { encoding: 'utf8', timeout: 30000 })) {
   const ids = run(['ps', '-aq', '--filter', 'label=com.docker.compose.project=' + plan.project]).trim().split(/\s+/).filter(Boolean);
   const all = ids.length ? JSON.parse(run(['inspect', ...ids])) : [];
@@ -106,9 +85,6 @@ async function execute(command, plan, env = process.env) {
   if (!['preflight', 'upgrade', 'rollback', 'activate'].includes(command)) throw fail('REVISION_USAGE');
   sourceIdentity(plan.source); sourceIdentity(plan.target);
   const library = plan.target.root;
-  const upgrades = require(path.join(library, 'lib/tenant-operations/upgrade'));
-  const census = root => require(path.join(root, 'lib/tenant-operations/catalogues')).deploymentAdmission(admission(root)).catalogues;
-  const sourceCatalogues = census(plan.source.root), catalogues = census(library);
   if (command === 'preflight') return { state: 'source-and-target-admitted', serving: false };
   stopped(plan);
   const custody = coldBackup(plan);
@@ -124,14 +100,14 @@ async function execute(command, plan, env = process.env) {
     const { run } = require(path.join(library, 'lib/migrations/postgres'));
     const migrate = (action, input) => run(action, { ...input, direct: true, connectionString: env.NS_REVISION_PG });
     // wx is the interruption boundary: no automatic replay of partial DDL or a
-    // restore with uncertain commit. Keep the original artifact and namespaces.
+    // restore with uncertain commit. Keep the original artifact.
     beginOperation(plan.directory, command, plan, custody);
     let result;
-    if (command === 'upgrade') result = await upgrades.upgrade(connection, { migrate, sourceCatalogues, catalogues, sourceCommit: plan.target.sourceCommit });
+    // The schema upgrade is the target's `migrate up`; activation requires its record and a current schema.
+    if (command === 'upgrade') result = { state: 'schema-current', sourceCommit: plan.target.sourceCommit, applied: (await migrate('up', {})).done };
     else {
-      const record = privateJson(path.join(plan.directory, 'upgrade-record.json'));
-      upgrades.assertUpgradeCompatible(record,catalogues);
-      for (const catalogue of catalogues) await migrate('check', { namespace: catalogue.namespace, catalogue: catalogue.catalogue });
+      privateJson(path.join(plan.directory, 'upgrade-record.json'));
+      await migrate('check', {});
       const completeFile = path.join(plan.state, 'bootstrap/complete.json'), complete = privateJson(completeFile);
       if (complete.sourceCommit !== plan.source.sourceCommit || complete.deployCommit !== plan.source.deployCommit) throw fail('REVISION_BOOTSTRAP_BINDING_CHANGED');
       // This first supported profile retains its existing configuration contract.
@@ -150,7 +126,7 @@ async function execute(command, plan, env = process.env) {
       fs.writeFileSync(path.join(plan.target.root, 'deploy/multitenant/.env'), newEnv, { flag: 'wx', mode: 0o600 });
       const configFile = path.join(plan.state, 'ops/config.json'), config = privateJson(configFile);
       const targetPlan = require(path.join(library, 'deploy/multitenant/config'));
-      const updated = { ...config, ...targetPlan.lifecycle(targetPlan.layout()) };
+      const updated = { ...config, nativeSelection: targetPlan.nativeSelection().binding };
       fs.writeFileSync(configFile, canonical(updated) + '\n', { mode: 0o600 });
       const opsEnvFile = path.join(plan.state, 'ops/env.json'), opsEnv = privateJson(opsEnvFile);
       fs.writeFileSync(opsEnvFile, canonical({ ...opsEnv, NS_SOURCE_COMMIT: plan.target.sourceCommit }) + '\n', { mode: 0o600 });
@@ -167,7 +143,7 @@ if (require.main === module) Promise.resolve().then(() => {
   if (process.argv.length !== 4) throw fail('REVISION_USAGE');
   return execute(process.argv[2], privateJson(process.argv[3]));
 }).then(result => console.log(JSON.stringify(result)), error => {
-  console.error(JSON.stringify({ error: /^[A-Z][A-Z0-9_]{1,100}$/.test(error.code || '') ? error.code : 'REVISION_FAILED', recovery: 'Keep effects stopped. Inspect the original record, backup and namespaces; never automatically replay.' }));
+  console.error(JSON.stringify({ error: /^[A-Z][A-Z0-9_]{1,100}$/.test(error.code || '') ? error.code : 'REVISION_FAILED', recovery: 'Keep effects stopped. Inspect the original record and backup; never automatically replay.' }));
   process.exitCode = 1;
 });
-module.exports = { validate, privateJson, admission, stopped, coldBackup, beginOperation, execute };
+module.exports = { validate, privateJson, stopped, coldBackup, beginOperation, execute };

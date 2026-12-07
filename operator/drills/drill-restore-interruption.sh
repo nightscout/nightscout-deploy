@@ -41,7 +41,6 @@ step audit-state "\"$(audit "$tenant")\"" "\"$want_audit\""
 step data-committed-marker "\"$( [ -e "$drill_state/$name.data-committed" ] && echo yes || echo no)\"" "\"$( [ "$want_audit" = restored ] && echo yes || echo no)\""
 # Stored rows of A, read by the administrator: unchanged when the data transaction never committed.
 step tenant-a-stored-rows "\"$( [ "$(rows_digest "$tenant")" = "$rows_before" ] && echo unchanged || echo changed)\"" "\"$( [ "$want_audit" = restored ] && echo changed || echo unchanged)\""
-step unfinished-operations "$(unfinished "$tenant")" 0
 # Service, as clients see it.
 step tenant-a-admitted "$(driver ri-pa probe $name --tenant a | field admitted)" false
 step other-tenant-writes-after "$(driver ri-b2 progress $name | field pass)" true

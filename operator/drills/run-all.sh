@@ -25,7 +25,6 @@ run host-replacement-keys-omitted "$here/drill-host-replacement.sh" "$out/backup
 for mode in operator-death-in-transaction operator-death-after-data-commit; do
   run "restore-resume:$mode" "$here/drill-restore-resume.sh" "$mode"
 done
-run orphaned-operations "$here/drill-orphaned-operations.sh"
 # Whole-deployment recovery stays rehearsed once: it is the way back when a tenant cannot be resumed.
 run restore-interruption:operator-death-in-transaction "$here/drill-restore-interruption.sh" operator-death-in-transaction
 run whole-deployment-recovery "$here/drill-whole-deployment-recovery.sh" "$out/backup-2"
