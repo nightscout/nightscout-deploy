@@ -59,7 +59,7 @@ async function main () {
   emit('instrument', { sha256: crypto.createHash('sha256').update(fs.readFileSync(__filename)).digest('hex'), operation: stage });
   if (stage === 'policy') {
     const complete = JSON.parse(fs.readFileSync(root + '/vault-agent/complete.json', 'utf8'));
-    const layout = JSON.parse(fs.readFileSync(root + '/bootstrap/layout.json', 'utf8'));
+    const mount = require('/opt/app/lib/server/serve/deployment-settings').MOUNT;
     const selectedRole = await vault('auth/approle/role/' + complete.role), selectedPolicy = await vault('sys/policies/acl/' + complete.policy);
     if (selectedRole.status !== 200 || selectedPolicy.status !== 200) throw fail('NATIVE_ROLE_READ_REFUSED');
     const role = selectedRole.body.data || selectedRole.body, policy = (selectedPolicy.body.data || selectedPolicy.body).policy;
@@ -70,7 +70,7 @@ async function main () {
     // signing paths must stay denied.
     const specs = [['decrypt', 'data', true], ['hmac', 'signing', false], ['verify', 'signing', false], ['sign', 'access', false],
       ['keys', 'data', false], ['encrypt', 'data', false], ['sign', 'management', false], ['sign', 'human-management', false]];
-    const paths = specs.map(([operation, purpose]) => layout.mount + '/' + operation + '/' + key(purpose));
+    const paths = specs.map(([operation, purpose]) => mount + '/' + operation + '/' + key(purpose));
     const selected = await vault('sys/capabilities', { token: sink(), paths });
     if (selected.status !== 200) throw fail('NATIVE_CAPABILITIES_READ_REFUSED');
     const capabilities = selected.body.data || selected.body;

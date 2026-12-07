@@ -8,6 +8,9 @@ const { createHash, randomBytes } = require('node:crypto');
 const fail = code => Object.assign(new Error(code), { code });
 const HASH = /^[a-f0-9]{40}$/, SINK = '/run/ns-vault/token';
 const FILE_BOUND = 67108864, RESPONSE_BOUND = 262144;
+// Core's fixed Transit mount (lib/server/serve/deployment-settings.js MOUNT). This file is mounted alone into its
+// container, so the name is restated here.
+const MOUNT = 'nightscout_transit', ROLE = 'nightscout_vault_agent';
 const canonical = v => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v;
 const digest = v => createHash('sha256').update(typeof v === 'string' || Buffer.isBuffer(v) ? v : JSON.stringify(canonical(v))).digest('hex');
 function duration (value) {
@@ -62,12 +65,12 @@ function replacePrivate (file, value, { exclusive = false } = {}) {
     const directoryFd = fs.openSync(path.dirname(file), 'r'); try { fs.fsyncSync(directoryFd); } finally { fs.closeSync(directoryFd); }
   } finally { if (fd !== undefined) fs.closeSync(fd); if (exists(temporary)) fs.unlinkSync(temporary); }
 }
-function policyRules (layout, mode) {
-  if (!/^[a-z][a-z0-9_-]{0,62}$/.test(layout.mount) || !/^[a-z][a-z0-9_]{0,50}$/.test(layout.prefix) || mode !== 'registry') throw fail('VAULT_AGENT_LAYOUT_INVALID');
+function policyRules (mount, mode) {
+  if (!/^[a-z][a-z0-9_-]{0,62}$/.test(mount) || mode !== 'registry') throw fail('VAULT_AGENT_LAYOUT_INVALID');
   const key = purpose => 'tenant-' + purpose + '-*';
   // Token signing is in process from the deployment signing secret (decision
   // deployment-signing-secret); the serving api only decrypts tenant data.
-  return ['path "' + layout.mount + '/decrypt/' + key('data') + '" { capabilities = ["update"] }',
+  return ['path "' + mount + '/decrypt/' + key('data') + '" { capabilities = ["update"] }',
   'path "auth/token/renew-self" { capabilities = ["update"] }', 'path "auth/token/lookup-self" { capabilities = ["read"] }'].join('\n');
 }
 function apiNames (replicas) {
@@ -79,7 +82,7 @@ function preflight (options) {
   if (!HASH.test(sourceCommit || '') || !HASH.test(deployCommit || '') || duration(ttl) > duration(maxTtl)) throw fail('VAULT_AGENT_SOURCE_REQUIRED');
   if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(options.project || '')) throw fail('VAULT_AGENT_PROJECT_REQUIRED');
   directory(output); directory(path.join(output, 'bootstrap'));
-  const imported = json(path.join(output, 'bootstrap/complete.json')), layout = json(path.join(output, 'bootstrap/layout.json'));
+  const imported = json(path.join(output, 'bootstrap/complete.json'));
   if (imported.version !== 2 || imported.sourceCommit !== sourceCommit || imported.deployCommit !== deployCommit) throw fail('IMPORTED_BOOTSTRAP_STATE_INVALID');
   const root = path.join(output, 'vault-agent'), names = apiNames(options.replicas), completeFile = path.join(root, 'complete.json');
   if (exists(root)) directory(root);
@@ -88,7 +91,7 @@ function preflight (options) {
   if (JSON.stringify(actual) !== JSON.stringify([...names].sort())) throw fail('VAULT_AGENT_API_ROSTER_INVALID');
   if (!imported.registryMode) throw fail('IMPORTED_BOOTSTRAP_STATE_INVALID');
   for (const name of names) directory(path.join(output, name));
-  const mode = 'registry', rules = policyRules(layout, mode), role = layout.prefix + '_vault_agent';
+  const mode = 'registry', rules = policyRules(MOUNT, mode), role = ROLE;
   const identity = { version: 4, project: options.project, mode, tokenTtl: ttl, tokenMaxTtl: maxTtl,
     vaultOrigin: vault.origin, sink: SINK, role, policy: role, policySha256: digest(rules) };
   if (previous) {
@@ -99,7 +102,7 @@ function preflight (options) {
     for (const file of ['sink/token', 'creds/secret_id']) if (exists(path.join(root, file))) privateBytes(path.join(root, file), 8192);
   } else if (exists(root) && fs.readdirSync(root).length) throw fail('VAULT_AGENT_PARTIAL_STATE');
   if (exists(path.join(root, 'rotation.started.json'))) throw fail('VAULT_AGENT_PARTIAL_STATE');
-  return { root, imported, layout, rules, identity, previous };
+  return { root, imported, rules, identity, previous };
 }
 async function requestFactory (options) {
   const material = json(path.join(options.output, 'bootstrap/vault-init.json'));
@@ -153,4 +156,4 @@ async function run (command, options) {
 if (require.main === module) Promise.resolve().then(() => run(process.argv[2] || 'provision', input())).then(result => console.log(JSON.stringify(result))).catch(error => {
   console.error(JSON.stringify({ error: /^[A-Z0-9_]{1,80}$/.test(error?.code || '') ? error.code : 'VAULT_AGENT_BOOTSTRAP_FAILED' })); process.exitCode = 1;
 });
-module.exports = { input, run, preflight, policyRules, apiNames, replacePrivate, privateBytes, digest, SINK };
+module.exports = { input, run, preflight, policyRules, apiNames, replacePrivate, privateBytes, digest, SINK, MOUNT, ROLE };

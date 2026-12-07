@@ -12,34 +12,29 @@ const enabled = process.env.NS_UI_REGISTRY_NATIVE_TEST === '1' && !!core;
 const IMAGE = 'postgres@sha256:5db6dac2ef5dcff512f4f00a009c3c332b9f2f28f24277175bf3e4a3d02ef83a';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function wait(check) { const deadline=Date.now()+10000;while(Date.now()<deadline){const value=await check();if(value)return value;await sleep(25);}throw new Error('UI_NATIVE_WAIT_EXPIRED'); }
-test('UI_REGISTRY_NATIVE: new exact aliases render while running; private/unknown selectors, privilege tamper and old roster fail closed', { skip: !enabled, timeout: 60000 }, async () => {
+test('UI_REGISTRY_NATIVE: new exact aliases render while running; private/unknown selectors, a bypassing login and old roster fail closed', { skip: !enabled, timeout: 60000 }, async () => {
   const { Client } = require(path.join(core, 'node_modules/pg'));
   const request = require(path.join(core, 'node_modules/supertest'));
-  const registry = require(path.join(core, 'lib/tenant-registry/postgres'));
   const container='ns-ui-registry-'+process.pid+'-'+Date.now(),scratch=fs.mkdtempSync(path.join(os.tmpdir(),'ns-ui-registry-'));
   const docker=args=>execFileSync('docker',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
   let admin,reader,connection,child,output='';
-  const A=randomUUID(),B=randomUUID(),password=randomBytes(20).toString('hex');
-  const config={version:2,registry:{connectionEnv:'UI_NATIVE_PG',namespace:'ui_registry',maxTenants:2,refreshMs:250},theme:'modern'};
+  const A=randomUUID(),B=randomUUID(),seeded=path.join(scratch,'credentials');
+  const config={version:2,registry:{connectionEnv:'UI_NATIVE_PG',maxTenants:2,refreshMs:250},theme:'modern'};
   try {
     docker(['run','--detach','--name',container,'-p','127.0.0.1::5432','-e','POSTGRES_HOST_AUTH_METHOD=trust','-e','POSTGRES_DB=ui_registry_test',IMAGE]);
     const port=docker(['port',container,'5432/tcp']).split(':').at(-1),url=new URL('postgres://127.0.0.1:'+port+'/ui_registry_test');url.username='postgres';url.password=randomBytes(20).toString('hex');
     await wait(async()=>{const probe=new Client({connectionString:url.toString()});try{await probe.connect();await probe.end();return true;}catch{await probe.end().catch(()=>{});return false;}});
     admin=new Client({connectionString:url.toString()});await admin.connect();
-    await admin.query('CREATE SCHEMA ui_registry;CREATE ROLE ui_registry_owner NOLOGIN NOSUPERUSER NOBYPASSRLS;CREATE ROLE ui_registry_login LOGIN NOSUPERUSER NOBYPASSRLS NOREPLICATION PASSWORD '+"'"+password+"'");
-    await require(path.join(core,'lib/migrations/postgres')).run('up',{direct:true,connectionString:url.toString(),namespace:'ui_registry',catalogue:registry.catalogue});
-    for(const row of (await admin.query("SELECT tablename FROM pg_tables WHERE schemaname='ui_registry'")).rows)await admin.query('ALTER TABLE ui_registry."'+row.tablename+'" OWNER TO ui_registry_owner');
-    for(const row of (await admin.query("SELECT p.oid::regprocedure::text AS fn FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='ui_registry'")).rows)await admin.query('ALTER FUNCTION '+row.fn+' OWNER TO ui_registry_owner');
-    await admin.query('ALTER SCHEMA ui_registry OWNER TO ui_registry_owner');
-    for(const sql of registry.grants({namespace:'ui_registry',resolvers:['ui_registry_login']}))await admin.query(sql);
-    await admin.query('CREATE SCHEMA clinical;CREATE TABLE clinical.synthetic_private(tenant_id uuid PRIMARY KEY,payload text);ALTER TABLE clinical.synthetic_private ENABLE ROW LEVEL SECURITY;ALTER TABLE clinical.synthetic_private FORCE ROW LEVEL SECURITY');
-    url.username='ui_registry_login';url.password=password;const source={UI_NATIVE_PG:url.toString()};
+    // The binding's database step: core's baseline, then the ui login, a member of nightscout_ui only.
+    require('./credentials').seed(seeded);const seed=require('./credentials').read(seeded);
+    await require('./bootstrap').ensureDatabase({admin,pg:url,seeded:seed,options:{credentials:seeded}});
+    const source={UI_NATIVE_PG:require('./config').loginURL('ui',seed.postgres.ui,{host:'127.0.0.1',port:Number(port),database:'ui_registry_test'})},password=seed.postgres.ui;
     connection=new Client({connectionString:source.UI_NATIVE_PG});await connection.connect();
-    await assert.rejects(connection.query('SELECT * FROM clinical.synthetic_private'),error=>error.code==='42501');
-    await assert.rejects(connection.query('SELECT * FROM ui_registry.tenant_registry'),error=>error.code==='42501');
-    await assert.rejects(connection.query("SELECT * FROM ui_registry.tenant_registry_tenants(NULL,1)"),error=>error.code==='42501');
-    await admin.query('INSERT INTO ui_registry.tenant_registry(tenant_id,state,signing_version) VALUES ($1,\'active\',1)',[A]);
-    await admin.query('INSERT INTO ui_registry.tenant_registry_hosts(host,tenant_id,kind) VALUES (\'a.example.test\',$1,\'alias\'),(\'a.private.svc\',$1,\'internal\')',[A]);
+    await assert.rejects(connection.query('SELECT * FROM nightscout.entries_rows'),error=>error.code==='42501');
+    await assert.rejects(connection.query('SELECT * FROM nightscout.tenant_registry'),error=>error.code==='42501');
+    await assert.rejects(connection.query('SELECT * FROM nightscout.tenant_registry_hosts'),error=>error.code==='42501');
+    await admin.query('INSERT INTO nightscout.tenant_registry(tenant_id,state,signing_version) VALUES ($1,\'active\',1)',[A]);
+    await admin.query('INSERT INTO nightscout.tenant_registry_hosts(host,tenant_id,kind) VALUES (\'a.example.test\',$1,\'alias\'),(\'a.private.svc\',$1,\'internal\')',[A]);
     reader=await uiRegistry.open({config,source,root:core});
     // Isolated deployment overlay resolves actual core code/templates/bundle.
     for(const name of ['lib','node_modules','views','static','translations'])fs.symlinkSync(path.join(core,name),path.join(scratch,name),'dir');
@@ -49,8 +44,8 @@ test('UI_REGISTRY_NATIVE: new exact aliases render while running; private/unknow
     await request(app).get('/healthz').set('Host','unknown.example.test').expect(200);
     await request(app).get('/').set('Host','a.example.test').expect(200).expect('Cache-Control','no-store');
     await request(app).get('/').set('Host','b.example.test').expect(421);
-    const started=Date.now();await admin.query('INSERT INTO ui_registry.tenant_registry(tenant_id,state,signing_version) VALUES ($1,\'active\',1)',[B]);
-    await admin.query('INSERT INTO ui_registry.tenant_registry_hosts(host,tenant_id,kind) VALUES (\'b.example.test\',$1,\'alias\')',[B]);
+    const started=Date.now();await admin.query('INSERT INTO nightscout.tenant_registry(tenant_id,state,signing_version) VALUES ($1,\'active\',1)',[B]);
+    await admin.query('INSERT INTO nightscout.tenant_registry_hosts(host,tenant_id,kind) VALUES (\'b.example.test\',$1,\'alias\')',[B]);
     await reader.poll();const page=await request(app).get('/').set('Host','b.example.test').expect(200);assert.match(page.text,/modern/,'UI_NEW_ALIAS_WITHOUT_RESTART');
     console.log('UI_NATIVE_NEW_ALIAS_MS',Date.now()-started);
     await request(app).get('/').set('Host','a.private.svc').expect(421);
@@ -58,9 +53,10 @@ test('UI_REGISTRY_NATIVE: new exact aliases render while running; private/unknow
     await request(app).get('/').set('Host','b.example.test').set('X-Resolved-Tenant',A).expect(421);
     const asset=await request(app).get('/bundle/js/bundle.app.js').set('Host','b.example.test').expect(200);assert.equal(asset.headers['access-control-allow-origin'],undefined);
     await request(app).post('/').set('Host','b.example.test').expect(405);
-    await admin.query('UPDATE ui_registry.tenant_registry SET state=\'removed\' WHERE tenant_id=$1',[A]);await reader.poll();await request(app).get('/').set('Host','a.example.test').expect(421);await request(app).get('/').set('Host','b.example.test').expect(200);
-    await admin.query('ALTER FUNCTION ui_registry.tenant_registry_lookup(text,text) OWNER TO postgres');
-    await assert.rejects(uiRegistry.open({config,source,root:core}),error=>error.code==='TENANT_REGISTRY_UNAVAILABLE');await admin.query('ALTER FUNCTION ui_registry.tenant_registry_lookup(text,text) OWNER TO ui_registry_owner');
+    await admin.query('UPDATE nightscout.tenant_registry SET state=\'removed\' WHERE tenant_id=$1',[A]);await reader.poll();await request(app).get('/').set('Host','a.example.test').expect(421);await request(app).get('/').set('Host','b.example.test').expect(200);
+    await admin.query('ALTER ROLE ns_ui BYPASSRLS');
+    // Core's connection refuses the login before the reader's own identity check.
+    await assert.rejects(uiRegistry.open({config,source,root:core}),/NOSUPERUSER NOBYPASSRLS/);await admin.query('ALTER ROLE ns_ui NOBYPASSRLS');
     await reader.close();reader=null;
     const file=path.join(scratch,'public-config.json');fs.writeFileSync(file,JSON.stringify(config));
     const reserve=net.createServer();await new Promise(resolve=>reserve.listen(0,'127.0.0.1',resolve));const uiPort=reserve.address().port;await new Promise(resolve=>reserve.close(resolve));

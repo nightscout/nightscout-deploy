@@ -1,7 +1,6 @@
 'use strict';
 // The Compose seal service's loop (seal-loop.js): schedule, command, credentials handed to the child only.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-process.env.NS_STORAGE_KEYS_NAMESPACE = 'nsdemo_storage_keys';
 const loop = require('./seal-loop');
 const at = iso => Date.parse(iso);
 
@@ -13,8 +12,8 @@ test('the minute is hourly, not :00 and not a multiple of 5, and starts are the 
   assert.equal(loop.nextStart(at('2026-12-01T23:50:00Z')), at('2026-12-02T00:17:00Z'));
 });
 
-test('the command is core\'s job with the devicestatus and lifecycle namespaces', () => {
-  assert.deepEqual(loop.command(), ['scripts/seal-devicestatus.js', 'nsdemo_devicestatus', 'nsdemo_control']);
+test('the command is core\'s job, which takes no arguments', () => {
+  assert.deepEqual(loop.COMMAND, ['scripts/seal-devicestatus.js']);
 });
 
 test('connections: both files, neither (not seeded), never one', () => {

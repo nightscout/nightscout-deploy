@@ -10,11 +10,10 @@ const A = '11111111-1111-4111-8111-111111111111', B = '22222222-2222-4222-8222-2
 const env = { A_TOKEN: 'private-a-token', B_TOKEN: 'private-b-token', NS_OPERATOR_PG: 'postgres://operator:private-password@postgres/demo',
   NS_SOURCE_COMMIT: 'a'.repeat(40), NS_DEMO_CONFIRM_SYNTHETIC: '1' };
 const config = () => ({ version: 1, tenants: [{ id: A, host: 'one.example.test', tokenEnv: 'A_TOKEN' }, { id: B, host: 'two.example.test', tokenEnv: 'B_TOKEN' }],
-  apiOrigin: 'http://api:1337', control: { namespace: 'control', locks: [{ tenant: A, key: '1' }, { tenant: B, key: '2' }] },
-  namespaces: { entries: 'demo_entries' }, catalogues: [{ kind: 'entries', candidate: {} }], drainTimeoutMs: 5000 });
+  apiOrigin: 'http://api:1337', control: { locks: [{ tenant: A, key: '1' }, { tenant: B, key: '2' }] }, drainTimeoutMs: 5000 });
 
 test('operator config refuses a public target, shared lock and missing explicit drain bound', () => {
-  assert.equal(validateConfig(config(), env).control.namespace, 'control');
+  assert.deepEqual(validateConfig(config(), env).control.locks, config().control.locks);
   const external = config(); external.apiOrigin = 'https://example.com';
   assert.throws(() => validateConfig(external, env), { code: 'COMPOSE_OPERATOR_CONFIG_REFUSED' });
   const lock = config(); lock.control.locks[1].key = '1';
@@ -24,18 +23,6 @@ test('operator config refuses a public target, shared lock and missing explicit 
   assert.equal(validateConfig(config(), env).drainTimeoutMs, 5000);
   // legacy-topology-retirement: the intakeProfile selection is refused; nativeSelection is the only shape.
   assert.throws(() => validateConfig({ ...config(), intakeProfile: {} }, env), { code: 'COMPOSE_OPERATOR_CONFIG_REFUSED' });
-});
-
-test('operator config accepts the lean storage-key schema as namespaces.storageKeys, and only that non-kind key', () => {
-  // As render.js writes it: config.js layout puts the storage-key schema in namespaces.storageKeys.
-  const rendered = config(); rendered.namespaces.storageKeys = 'demo_storage_keys';
-  assert.equal(validateConfig(rendered, env).namespaces.storageKeys, 'demo_storage_keys');
-  const other = config(); other.namespaces.otherKeys = 'demo_other';
-  assert.throws(() => validateConfig(other, env), { code: 'COMPOSE_OPERATOR_CONFIG_REFUSED' });
-  const badValue = config(); badValue.namespaces.storageKeys = 'Demo-Keys';
-  assert.throws(() => validateConfig(badValue, env), { code: 'COMPOSE_OPERATOR_CONFIG_REFUSED' });
-  const shared = config(); shared.namespaces.storageKeys = 'demo_entries';
-  assert.throws(() => validateConfig(shared, env), { code: 'COMPOSE_OPERATOR_CONFIG_REFUSED' });
 });
 
 test('operator CLI requires an explicit tenant, private directory and exact restore digest', () => {
@@ -114,13 +101,13 @@ test('demo ordinary protocol passes; missing A restoration, deletion, B progress
 });
 
 test('static and registry operators can start without a participant manifest',()=>{
-  const registry=config();delete registry.control.participants;
-  assert.deepEqual(validateConfig(registry,env).control.locks,registry.control.locks);
-  registry.control.registry={namespace:'synthetic_registry'};
-  assert.deepEqual(validateConfig(registry,env).control.registry,registry.control.registry);
-  for(const value of [{namespace:'public'},{namespace:'pg_catalog'},{namespace:'information_schema'},{namespace:'synthetic_registry',tenants:[A]},{namespace:'registry:synthetic_registry'}]){
-    registry.control.registry=value;assert.throws(()=>validateConfig(registry,env),{code:'COMPOSE_OPERATOR_CONFIG_REFUSED'});
-  }
+  const fixed=config();delete fixed.control.participants;
+  assert.deepEqual(validateConfig(fixed,env).control.locks,fixed.control.locks);
+  // Version 3 (render.js) addresses tenants through the registry: no tenants, no control block.
+  const registry={version:3,apiOrigin:'http://api:1337',drainTimeoutMs:5000};
+  assert.equal(validateConfig(registry,env).version,3);
+  for(const extra of [{control:{locks:[]}},{tenants:[]},{namespaces:{}}])
+    assert.throws(()=>validateConfig({...registry,...extra},env),{code:'COMPOSE_OPERATOR_CONFIG_REFUSED'});
 });
 
 test('demo retries only typed warming GET exchange/read with the original absolute signal; other refusals and writes stay terminal',async()=>{

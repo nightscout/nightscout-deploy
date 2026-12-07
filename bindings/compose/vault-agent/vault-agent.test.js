@@ -7,7 +7,6 @@ function fixture (replicas = 1, mode = 'registry', tenants = 2) {
   const write = (file, value) => { const target = path.join(output, file); fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 }); fs.writeFileSync(target, JSON.stringify(value) + '\n', { mode: 0o600 }); };
   const names = bootstrap.apiNames(replicas);
   write('bootstrap/complete.json', { version: 2, sourceCommit, deployCommit, ...(mode === 'registry' ? { registryMode: true } : {}) });
-  write('bootstrap/layout.json', { mount: 'synthetic_transit', prefix: 'synthetic' });
   write('bootstrap/vault-init.json', { root_token: 'synthetic-fixture-only' });
   for (const name of names) fs.mkdirSync(path.join(output,name),{mode:0o700});
   const options = { output, sourceCommit, deployCommit, vault: new URL('https://vault:8200'), ttl: '10s', maxTtl: '30s', replicas, project: 'owned-agent-fixture', keepEnvTokens: false, validateApi: () => {} };
@@ -52,11 +51,11 @@ test('bootstrap rejects changed credentials and partially provisioned Vault stat
   } finally {v.close();f.close();}
 });
 test('role policy permits serving operations only; identity includes exact fixed roster; no key management', () => {
-  const registry = bootstrap.policyRules({ mount: 'synthetic_transit', prefix: 'synthetic' }, 'registry');
+  const registry = bootstrap.policyRules(bootstrap.MOUNT, 'registry');
   assert.equal(registry.split('\n').length, 3); assert.ok(registry.includes('decrypt/tenant-data-*'));
   // Signing is in process from the deployment signing secret (decision deployment-signing-secret).
   assert.equal(/keys\/|management|encrypt\/|create|delete|list|hmac\/|verify\/|sign\/|tenant-signing|tenant-access/.test(registry), false);
-  assert.throws(() => bootstrap.policyRules({ mount: '../bad', prefix: 'synthetic' }, 'registry'));
+  assert.throws(() => bootstrap.policyRules('../bad', 'registry'));
   assert.throws(() => bootstrap.apiNames(0)); assert.throws(() => bootstrap.apiNames(17));
 });
 test('shipping plan starts serving workers before the independent lab client', () => {

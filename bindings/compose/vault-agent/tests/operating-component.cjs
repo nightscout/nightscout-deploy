@@ -132,7 +132,7 @@ async function main () {
     need((await admin('sys/unseal',{key:unseal})).value?.sealed===false,'OPERATING_FIRST_UNSEAL');
     need((await admin('sys/mounts/transit',{type:'transit'})).status===204,'OPERATING_TRANSIT_MOUNT');
     for(const [name,type] of [['tenant-data-operating','aes256-gcm96']]) { const r=await admin('transit/keys/'+name,{type}); need([200,204].includes(r.status),'OPERATING_KEY_CREATE'); }
-    const policy = require(path.join(deploy, 'bindings/compose/vault-agent/vault-agent-bootstrap')).policyRules({mount:'transit',prefix:'operating'},'registry');
+    const policy = require(path.join(deploy, 'bindings/compose/vault-agent/vault-agent-bootstrap')).policyRules('transit','registry');
     need((await admin('sys/policies/acl/operating',{policy},'PUT')).status===204,'OPERATING_POLICY_CREATE');
     need((await admin('sys/auth/approle',{type:'approle'})).status===204,'OPERATING_APPROLE_ENABLE');
     need((await admin('auth/approle/role/operating',{token_policies:['operating'],token_no_default_policy:true,token_type:'service',token_ttl:'4s',token_max_ttl:'12s',secret_id_ttl:0,secret_id_num_uses:0})).status===204,'OPERATING_ROLE_CREATE');

@@ -8,8 +8,8 @@ function fixture () {
   const options = { output, vault: new URL('https://vault:8200'), sourceCommit: 'a'.repeat(40), deployCommit: 'b'.repeat(40), replicas: 1,
     ttl: '10s', maxTtl: '30s', keepEnvTokens: false, project: 'synthetic-guard', validateApi () {} };
   write('bootstrap/complete.json', { version: 2, sourceCommit: options.sourceCommit, deployCommit: options.deployCommit, registryMode: true });
-  write('bootstrap/layout.json', { prefix: 'synthetic', mount: 'synthetic_transit' }); write('bootstrap/vault-init.json', { root_token: 'synthetic-fixture-material' });
-  write('api/config.json', { version: 1, registry: { namespace: 'synthetic_registry' }, vault: { address: 'https://vault:8200', mount: 'synthetic_transit', tokenFile: '/run/ns-config/vault-token' } });
+  write('bootstrap/vault-init.json', { root_token: 'synthetic-fixture-material' });
+  write('api/config.json', { version: 1, registry: {}, vault: { address: 'https://vault:8200', mount: 'nightscout_transit', tokenFile: '/run/ns-config/vault-token' } });
   write('api/env.json', { MULTITENANT_PREVIEW_CONFIG: '/run/ns-config/config.json' });
   write('api/operation.json', { participantId: 'api', participants: [{ id: 'api', roles: ['api'] }] });
   return { output, options, close: () => fs.rmSync(output, { recursive: true, force: true }) };

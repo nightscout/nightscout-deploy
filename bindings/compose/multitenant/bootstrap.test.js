@@ -9,18 +9,6 @@ test('bootstrap requires explicit intent, dedicated database and HTTPS Vault',()
   for (const value of ['0', '600001', '-1000', '5.5', 'unlimited']) {
     assert.throws(() => bootstrap.input({...env, NS_MIGRATION_STATEMENT_TIMEOUT_MS:value}), /BOOTSTRAP_MIGRATION_TIMEOUT_INVALID/);
   }
-  // A declared relation size derives the timeout: the measured build (13,110,624,256 bytes in
-  // 59.613 s) gets three times its time, rounded up; the Kubernetes render gives the same 179000.
-  const sized=(bytes,more={})=>bootstrap.input({...env,NS_MIGRATION_LARGEST_RELATION_BYTES:bytes,...more}).indexBuildTimeoutMs;
-  assert.equal(sized('13110624256'),179000);
-  assert.equal(sized('1000'),60000);
-  assert.equal(sized('1000000000',{NS_MIGRATION_BUILD_BYTES_PER_SECOND:'10000000'}),300000);
-  assert.equal(sized('13110624256',{NS_MIGRATION_INDEX_BUILD_TIMEOUT_MS:'200000'}),200000);
-  assert.throws(()=>sized('13110624256',{NS_MIGRATION_INDEX_BUILD_TIMEOUT_MS:'100000'}),/BOOTSTRAP_MIGRATION_TIMEOUT_BELOW_BUDGET/);
-  assert.equal(sized('60000000000'),819000);
-  assert.throws(()=>sized('9000000000000'),/BOOTSTRAP_MIGRATION_BUDGET_ABOVE_RUNNER_LIMIT/);
-  for (const value of ['-1','1.5','lots','']) assert.throws(()=>sized(value),/BOOTSTRAP_MIGRATION_BUDGET_INVALID/);
-  assert.throws(()=>sized('1000',{NS_MIGRATION_BUILD_BYTES_PER_SECOND:'0'}),/BOOTSTRAP_MIGRATION_BUDGET_INVALID/);
   assert.throws(()=>bootstrap.input({...env,NS_COMPOSE_BOOTSTRAP:'0'}),/EXPLICIT_COMPOSE/);
   assert.throws(()=>bootstrap.input({...env,NS_BOOTSTRAP_POSTGRES_URL:'postgres://postgres:synthetic-only@postgres:5432/real_database'}),/DEDICATED/);
   assert.throws(()=>bootstrap.input({...env,VAULT_ADDR:'http://vault:8200'}),/HTTPS/);
@@ -37,9 +25,9 @@ test('failure report keeps the stable code and adds redacted detail and location
   const coded=Object.assign(new Error('BOOTSTRAP_VAULT_REFUSED'),{code:'BOOTSTRAP_VAULT_REFUSED'});
   assert.equal(bootstrap.report(coded).error,'BOOTSTRAP_VAULT_REFUSED');
   const hex='ab'.repeat(32);
-  const vaultToken=['hv'+'s','synthetic-vault-0123456789'].join('.'),jwt=['ey'+'JhbGciOiJFZERTQSJ9','ey'+'J0aWQiOiJ4In0','c2ln'].join('.');const leaky=new Error(`connect postgres://nsdemo_api:${hex}@postgres:5432/nightscout_compose_test failed; PASSWORD '${hex}'; password=hunter2 vault said ${vaultToken} ${jwt}`);
+  const vaultToken=['hv'+'s','synthetic-vault-0123456789'].join('.'),jwt=['ey'+'JhbGciOiJFZERTQSJ9','ey'+'J0aWQiOiJ4In0','c2ln'].join('.');const leaky=new Error(`connect postgres://ns_api:${hex}@postgres:5432/nightscout_compose_test failed; PASSWORD '${hex}'; password=hunter2 vault said ${vaultToken} ${jwt}`);
   const text=JSON.stringify(bootstrap.report(leaky));
-  for(const secret of [hex,'hunter2',vaultToken,jwt.split('.')[0],'nsdemo_api:'])assert(!text.includes(secret),'leaked '+secret);
+  for(const secret of [hex,'hunter2',vaultToken,jwt.split('.')[0],'ns_api:'])assert(!text.includes(secret),'leaked '+secret);
   assert(text.includes('postgres://<redacted>@postgres:5432/nightscout_compose_test'));
   assert.equal(bootstrap.redact('duplicate key value violates unique constraint'),'duplicate key value violates unique constraint');
 });
@@ -56,7 +44,7 @@ test('a restore must be writer-driven and is K-free',()=>{
     assert.throws(()=>bootstrap.restoreCheck(complete),/BOOTSTRAP_INPUT_TRANSPORT_CHANGED_RECREATE_DEMO/);
 });
 
-test('restored bootstrap passes the operator timeout to the catalogue migrator',async t=>{
+test('restored bootstrap passes the operator timeout to migrate up',async t=>{
   const output=fs.mkdtempSync(path.join(os.tmpdir(),'bootstrap-migration-'));
   t.after(()=>fs.rmSync(output,{recursive:true,force:true}));
   const directory=path.join(output,'bootstrap');
@@ -73,15 +61,15 @@ test('restored bootstrap passes the operator timeout to the catalogue migrator',
   t.mock.method(admin,'query',async()=>({rowCount:1}));
   t.mock.method(admin,'end',async()=>{});
   const migrationTimeouts=[];
-  const reachedMigration=new Error('synthetic catalogue boundary');
+  const reachedMigration=new Error('synthetic migration boundary');
   t.mock.method(require('../../lib/migrations/postgres'),'run',async (action,options)=>{
     assert.equal(action,'up');
-    migrationTimeouts.push([options.statementTimeoutMs,options.indexBuildTimeoutMs]);
+    migrationTimeouts.push(options.statementTimeoutMs);
     throw reachedMigration;
   });
   for(const migrationStatementTimeoutMs of [undefined,300000]){
-    await assert.rejects(bootstrap.bootstrap({output,pg:new URL('postgres://synthetic:synthetic@postgres/nightscout_compose_test'),vault:new URL('https://example.invalid'),migrationStatementTimeoutMs,indexBuildTimeoutMs:179000}),reachedMigration);
+    await assert.rejects(bootstrap.bootstrap({output,pg:new URL('postgres://synthetic:synthetic@postgres/nightscout_compose_test'),vault:new URL('https://example.invalid'),migrationStatementTimeoutMs}),reachedMigration);
   }
-  assert.deepEqual(migrationTimeouts,[[undefined,179000],[300000,179000]]);
+  assert.deepEqual(migrationTimeouts,[undefined,300000]);
   assert.deepEqual(adminTimeouts,[10000,10000]);
 });

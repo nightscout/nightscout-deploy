@@ -35,25 +35,17 @@ for (const finishFails of [false, true]) {
     // Exercise bootstrap's real try/finally with only its external setup ports replaced.
     const modules = {
       pg: {Client},
-      './config': {layout: () => ({roles: {}, namespaces: {}}), loginRoleKinds: () => [], NOLOGIN_ROLE_KINDS: [], quote: String, nativeSelection: () => ({}), catalogues: () => ({}), grants: () => []},
+      './config': {LOGINS: {}, group: kind => 'nightscout_' + kind, quote: String, nativeSelection: () => ({})},
       './evaluator-workers': {selection: () => undefined},
-      './clinical-isolation': {grants: () => []},
       '../../lib/migrations/postgres': {run: async () => {}},
-      '../../lib/storage/lean-storage-keys': {catalogue: {}},
-      '../../lib/management-sessions/authority': {grants: () => ({authorityOwner: [], issuer: []})},
-      './output-grants': {outputGrants: () => async () => {}},
+      '../../lib/migrations/postgres-check': {SCHEMA: 'nightscout'},
       '../../lib/trusted-worker/policy-check': {assertTrustedPolicies: async () => {}},
-      // Once-per-deployment verification (core C6(1)); its own suites cover it.
-      '../../lib/migrations/deployment-verification': {verify: async () => {}},
-      '../../lib/server/serve/deployment-settings': {evaluator: () => ({consumer: 'evaluator-fixture'})},
       './credentials': {read: () => ({postgres: {}, vault: {}})},
       './registry-bootstrap': {ensure: finish},
-      // vcpool identities (vcpool.js): not seeded in this fixture.
-      './vcpool': {prepare: async ({admin}) => { await admin.query(); return {state: 'not-seeded', grants: []}; },
-        vault: async () => { events.push('vcpool'); return {vcpool: 'not-seeded'}; }},
-      // The migration and seal identities: not seeded in this fixture.
-      './migration': {prepare: async () => ({state: 'not-seeded', grants: []})},
-      './seal': {prepare: async () => ({state: 'not-seeded', grants: []})}
+      // The vcpool, migration and seal logins: not seeded in this fixture.
+      './vcpool': {read: () => null, vault: async () => { events.push('vcpool'); return {vcpool: 'not-seeded'}; }},
+      './migration': {read: () => null},
+      './seal': {read: () => null}
     };
     const file = require.resolve('../bootstrap');
     const loaded = new Module(file, module);

@@ -9,10 +9,8 @@ function fixture(t){
 }
 const read=(dir,file)=>fs.readFileSync(path.join(dir,file),'utf8');
 test('seeded credentials are private hex values, one per role and token, and refuse reuse',t=>{
-  const {seeded}=fixture(t),layout=plan.layout(),values=credentials.read(seeded);
-  assert.deepEqual(Object.keys(values.postgres).sort(),plan.loginRoleKinds(layout).sort());
-  // The realtime window role is NOLOGIN: in the layout, with no seeded credential.
-  assert.equal(layout.roles.realtime_window,layout.prefix+'_realtime_window');assert.equal(Object.hasOwn(values.postgres,'realtime_window'),false);
+  const {seeded}=fixture(t),values=credentials.read(seeded);
+  assert.deepEqual(Object.keys(values.postgres).sort(),[...plan.BASE_LOGINS].sort());
   assert.deepEqual(Object.keys(values.vault).sort(),[...credentials.TOKENS].sort());
   // The deployment signing secret (decision deployment-signing-secret) is its own seeded file, not Vault material.
   const signing=credentials.signing(seeded);
@@ -27,33 +25,27 @@ test('seeded credentials are private hex values, one per role and token, and ref
   fs.writeFileSync(path.join(seeded,'vault','api'),"x' OR '1\n");
   assert.throws(()=>credentials.read(seeded),{code:'SEEDED_CREDENTIAL_INVALID'});
 });
-test('extends an existing seed once and mounts the settings login only in tenant-admin',t=>{
-  const {seeded,output,env}=fixture(t),previous=credentials.read(seeded);
-  fs.unlinkSync(path.join(seeded,'postgres','owner_settings'));
-  credentials.addOwnerSettings(seeded);
-  const upgraded=credentials.read(seeded);
-  assert.notEqual(upgraded.postgres.owner_settings,previous.postgres.owner_settings);
-  assert.deepEqual({...upgraded.postgres,owner_settings:previous.postgres.owner_settings},previous.postgres);
-  assert.deepEqual(upgraded.vault,previous.vault);
-  credentials.addOwnerSettings(seeded);assert.deepEqual(credentials.read(seeded),upgraded);
+test('mounts the settings login only in tenant-admin, and core\'s owner reader accepts it',t=>{
+  const {output,env}=fixture(t);
   render.render(render.input(env));
   const ownerConfig=require('../../../lib/server/serve/owner-preview-config').load({NS_SECRETS_DIR:path.join(output,'tenant-admin'),NS_VAULT_ADDR:'https://vault.example.test:8200'});
-  assert.equal(new URL(ownerConfig.ownerSettings.connectionString).username,plan.layout().roles.owner_settings);
-  assert.equal(ownerConfig.ownerSettings.namespaces.authority,plan.layout().namespaces.owner_configuration);
+  assert.equal(new URL(ownerConfig.ownerSettings.connectionString).username,plan.LOGINS.tenant_admin);
   for(const role of Object.keys(render.connections).filter(name=>name!=='tenant-admin')){
     assert.equal(fs.existsSync(path.join(output,role,'ns_owner_settings_pg')),false);
   }
 });
 test('mounts only the declared database credentials and tokens for each role',t=>{
-  const {seeded,output,env}=fixture(t),values=credentials.read(seeded),layout=plan.layout(),signing=credentials.signing(seeded);
+  const {seeded,output,env}=fixture(t),values=credentials.read(seeded),signing=credentials.signing(seeded);
   assert.equal(render.render(render.input(env)).state,'credentials-rendered');
-  for(const [role,logins] of Object.entries(render.connections)){
+  // Every connection secret of a role carries that role's one login (config.js LOGINS).
+  for(const [role,settings] of Object.entries(render.connections)){
+    const login=role.replace('-','_');
     const roleDir=path.join(output,role);
     const extra={api:['vault-token','signing-secret'],'tenant-admin':['vault-token','signing-secret'],admin:['vault-token','signing-secret']};
-    assert.deepEqual(fs.readdirSync(roleDir).sort(),[...Object.keys(logins).map(name=>name.toLowerCase()),...(extra[role]||[])].sort());
-    for(const [name,login] of Object.entries(logins)){
+    assert.deepEqual(fs.readdirSync(roleDir).sort(),[...settings.map(name=>name.toLowerCase()),...(extra[role]||[])].sort());
+    for(const name of settings){
       const file=path.join(roleDir,name.toLowerCase()),url=new URL(fs.readFileSync(file,'utf8').trim());
-      assert.equal(url.username,layout.roles[login]);assert.equal(url.password,values.postgres[login]);assert.equal(fs.statSync(file).mode&0o777,0o600);
+      assert.equal(url.username,plan.LOGINS[login]);assert.equal(url.password,values.postgres[login]);assert.equal(fs.statSync(file).mode&0o777,0o600);
     }
   }
   assert.equal(read(output,'api/vault-token').trim(),values.vault.api);

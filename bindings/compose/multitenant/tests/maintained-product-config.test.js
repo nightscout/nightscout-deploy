@@ -5,11 +5,6 @@ test('generated maintained role files pass actual product parsers without constr
  const Module=require('node:module'),load=Module._load,root=fs.mkdtempSync(path.join(os.tmpdir(),'ns-maintained-config-'));let constructed=0;
  Module._load=function(name,...args){if(name==='pg')return{Client:class{constructor(){constructed++;throw Error('PG forbidden');}},Pool:class{constructor(){constructed++;throw Error('PG forbidden');}}};return load.call(this,name,...args);};
  try{
-  const layout=plan.layout();
-  const sql=plan.grants(layout).join('\n');
-  // Realtime reads the window through its inherited role, never by a grant on the login (registry-plan.test.js).
-  assert(sql.includes('REVOKE SELECT ON "'+layout.namespaces.food+'"."food" FROM "'+layout.roles.realtime+'"'));
-  assert(!sql.includes('GRANT SELECT ON "'+layout.namespaces.entries+'"."entries" TO "'+layout.roles.realtime+'"'));
   const credentials=path.join(root,'credentials'),state=path.join(root,'state');
   require('../credentials').seed(credentials);
   const render=require('../render');render.render(render.input({NS_RENDER_OUTPUT:state,NS_CREDENTIALS_DIR:credentials}));
@@ -19,7 +14,7 @@ test('generated maintained role files pass actual product parsers without constr
     const secret=path.join(state,role,'signing-secret');
     if(['api','admin','tenant-admin'].includes(role))assert(fs.existsSync(secret),role+' has a rendered signing secret');
     const settings=configure([role],{NS_SECRETS_DIR:path.join(state,role),NS_VAULT_ADDR:'https://vault:8200',NS_INPUT_TRANSPORT:'writer-driven',...(fs.existsSync(secret)?{NS_SIGNING_SECRET_FILE:secret}:{})});
-    if(role!=='admin')assert.equal(settings.operationConfig.namespace,layout.namespaces.control);
+    if(role!=='admin')assert.equal(settings.operationConfig.poolOptions.user,plan.LOGINS[role.replace('-','_')],role);
   }
   assert.equal(constructed,0);
  }finally{Module._load=load;fs.rmSync(root,{recursive:true,force:true});}

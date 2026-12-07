@@ -3,8 +3,8 @@
 // machine role, never calls AppRole login or token renewal, and performs no SQL.
 const fs = require('node:fs'), crypto = require('node:crypto');
 const operation = process.argv[2], root = '/state', base = root + '/vault-agent-lifetime-control-20261112';
-const layout = JSON.parse(fs.readFileSync(root + '/bootstrap/layout.json', 'utf8')), material = JSON.parse(fs.readFileSync(root + '/bootstrap/vault-init.json', 'utf8'));
-const role = layout.prefix + '_vault_agent_lifetime_control', policy = layout.prefix + '_vault_agent';
+const material = JSON.parse(fs.readFileSync(root + '/bootstrap/vault-init.json', 'utf8'));
+const role = 'nightscout_vault_agent_lifetime_control', policy = 'nightscout_vault_agent';
 const emit = (stage, value = {}) => console.log(JSON.stringify({ stage, at: new Date().toISOString(), ...value }));
 const fail = code => Object.assign(new Error(code), { code });
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));

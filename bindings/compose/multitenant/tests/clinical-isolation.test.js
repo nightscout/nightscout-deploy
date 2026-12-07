@@ -1,10 +1,10 @@
 'use strict';
 // Source-only checks of the clinical isolation selection: REST admission is opt-in
-// and only selected values reach every api process environment, and the
-// reserved-connection grants name clinical roles only. The native reserve itself is measured by
+// and only selected values reach every api process environment. Which roles may use the
+// reserved slots is core's baseline; the native reserve itself is measured by
 // clinical-reserved-connections.integration.test.js.
 const test = require('node:test'), assert = require('node:assert/strict');
-const isolation = require('../clinical-isolation'), plan = require('../config');
+const isolation = require('../clinical-isolation');
 
 test('REST admission is opt-in: unset or empty selects no limit; connection defaults, explicit values and refusals', () => {
   const unset = {restConcurrency: null, restQueue: null, restQueueTimeoutMs: null, restRetryAfterSeconds: null, maxConnections: 140, clinicalReserved: 40};
@@ -26,19 +26,6 @@ test('REST admission is opt-in: unset or empty selects no limit; connection defa
     'NS_API_REST_CONCURRENCY=64\nNS_API_REST_QUEUE=32\nNS_API_REST_QUEUE_TIMEOUT_MS=500\nNS_API_REST_RETRY_AFTER_SECONDS=3\nNS_POSTGRES_MAX_CONNECTIONS=140\nNS_POSTGRES_CLINICAL_RESERVED_CONNECTIONS=40\n');
   assert.deepEqual(isolation.apiEnvironment(isolation.selection({})), {});
   assert.deepEqual(isolation.postgresArguments(isolation.selection({})), ['-c', 'max_connections=140', '-c', 'reserved_connections=40']);
-});
-
-test('reserved-connection grants name clinical roles and never a REST-serving or shared role', () => {
-  const layout = plan.layout(), grants = isolation.grants(layout);
-  const named = grants.map(sql => /^GRANT pg_use_reserved_connections TO "([a-z_]+)"$/.exec(sql)?.[1]);
-  assert(named.every(Boolean), 'one fixed statement shape');
-  assert.deepEqual(named.sort(), ['evaluator', 'lifetime_evaluator', 'lifetime_realtime', 'outbox', 'realtime', 'suppression'].map(kind => layout.roles[kind]).sort());
-  for (const kind of ['api', 'readiness', 'root_writer', 'alarm', 'display_reader', 'activity_reader', 'owner_writer', 'owner_reader', 'operator', 'provisioner', 'ui_registry', 'lifetime_api', 'lifetime_tenant_admin']) {
-    assert(!named.includes(layout.roles[kind]), kind + ' must not use the clinical reserve');
-  }
-  // Control: a layout that maps a clinical kind onto the api role is refused.
-  const merged = {...layout, roles: {...layout.roles, outbox: layout.roles.api}};
-  assert.throws(() => isolation.grants(merged), /REST-serving role cannot use reserved connections/);
 });
 
 test('max_connections is sized from the declared role pools; api 29, realtime 20 and evaluator 23 at the defaults, as on Kubernetes', () => {

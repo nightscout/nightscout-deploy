@@ -3,13 +3,13 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const ui = require('./ui-registry');
-const config = () => ({ version: 2, registry: { connectionEnv: 'UI_REGISTRY_PG', namespace: 'ui_registry', maxTenants: 2, refreshMs: 250, maxInflight: 2 }, theme: 'modern' });
+const config = () => ({ version: 2, registry: { connectionEnv: 'UI_REGISTRY_PG', maxTenants: 2, refreshMs: 250, maxInflight: 2 }, theme: 'modern' });
 const core = process.env.NS_UI_TEST_CORE;
 const request = (host, extra = {}) => ({ headers: { host, ...extra }, rawHeaders: ['Host', host, ...Object.entries(extra).flat()] });
 const resolverFactory = core ? require(path.join(core, 'lib/tenant-registry/resolver')).createRegistryResolver : null;
 test('registry UI accepts exact v2 config and rejects source paths, static rosters and unbounded inputs', () => {
   assert.equal(ui.parse(config()).theme, 'modern');
-  for (const mutate of [c => { c.tenants = []; }, c => { c.registry.module = '/tmp/provider'; }, c => { c.registry.maxInflight = 0; }, c => { c.registry.maxTenants = 0; }, c => { c.registry.namespace = 'public'; }, c => { c.registry.connectionEnv = 'invalid'; }, c => { c.theme = 'other'; }]) {
+  for (const mutate of [c => { c.tenants = []; }, c => { c.registry.module = '/tmp/provider'; }, c => { c.registry.maxInflight = 0; }, c => { c.registry.maxTenants = 0; }, c => { c.registry.connectionEnv = 'invalid'; }, c => { c.theme = 'other'; }]) {
     const value = config(); mutate(value); assert.throws(() => ui.parse(value), /UI_REGISTRY_CONFIG_INVALID/);
   }
 });
