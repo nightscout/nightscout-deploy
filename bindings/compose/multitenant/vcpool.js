@@ -1,24 +1,17 @@
 'use strict';
 
-// The vcpool role's deployment identities (core MT-CONNECTOR-REVERSE, decisions
+// The vcpool role's deployment identity (core MT-CONNECTOR-REVERSE, decisions
 // first-preview-no-push-provider, registry-connector-definitions). Off unless a vcpool credential
-// directory was seeded (`NS_VCPOOL=1` at seed); with none, nothing here runs and seed, render and
-// bootstrap behave exactly as before.
+// directory was seeded (`NS_VCPOOL=1` at seed); with none, nothing here runs.
 //
-// Core reads three connections (lib/server/serve/deployment-settings.js SECRETS.vcpool) and requires
-// them to be three separate identities (lib/tenant-connector/config.js parse):
-//   NS_VCPOOL_SECRETS_PG      <prefix>_vcpool_secrets     decrypt-side reads of secret_records, audit insert
-//   NS_VCPOOL_ACTIVITY_PG     <prefix>_activity_reader    the existing tenant_activity reader (also the evaluator's)
-//   NS_VCPOOL_DEFINITIONS_PG  <prefix>_vcpool_definitions connector definitions + registry reader
-//                                                        (core postgres-sources.grants({reader}))
-// and one Vault token, <NS_SECRETS_DIR>/vcpool-token, whose policy decrypts tenant data keys only.
-// Core's ordinary-deployment-grants.js names no vcpool identity, so the grants live here, built from
-// the core helpers where core has one.
+// Core reads three connections (lib/server/serve/deployment-settings.js SECRETS.vcpool): NS_VCPOOL_SECRETS_PG,
+// NS_VCPOOL_ACTIVITY_PG and NS_VCPOOL_DEFINITIONS_PG. All three carry the one vcpool login (config.js LOGINS),
+// a member of nightscout_vcpool; provisioning creates it (bootstrap.js ensureDatabase). The role also holds
+// one Vault token, <NS_SECRETS_DIR>/vcpool-token, whose policy decrypts tenant data keys only.
 //
-// Seeded layout (flat, one Secret ns-credentials-vcpool): <dir>/vcpool/vcpool_secrets,
-// <dir>/vcpool/vcpool_definitions, <dir>/vcpool/vault-token.
+// Seeded layout (flat, one Secret ns-credentials-vcpool): <dir>/vcpool/vcpool, <dir>/vcpool/vault-token.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
-const KINDS = Object.freeze(['vcpool_secrets', 'vcpool_definitions']);
+const KINDS = Object.freeze(['vcpool']);
 const TOKEN = 'vault-token';
 const VALUE = /^[a-f0-9]{64}$/;
 const fail = code => Object.assign(new Error(code), { code });
@@ -42,59 +35,26 @@ function read (credentials) {
   if (!fs.existsSync(dir)) return null;
   return { postgres: Object.fromEntries(KINDS.map(kind => [kind, value(path.join(dir, kind))])), token: value(path.join(dir, TOKEN)) };
 }
-function roles (l) { return Object.fromEntries(KINDS.map(kind => [kind, l.prefix + '_' + kind])); }
-
-function grants (l) {
-  const q = require('./config').quote, ns = l.namespaces, r = roles(l), sql = [];
-  // Decrypt reads one tenant's records under its row-security binding; each decrypt writes one audit row.
-  sql.push('GRANT USAGE ON SCHEMA ' + q(ns.secrets) + ' TO ' + q(r.vcpool_secrets),
-    'GRANT SELECT ON ' + q(ns.secrets) + '.secret_records TO ' + q(r.vcpool_secrets),
-    'GRANT INSERT ON ' + q(ns.secrets) + '.secret_audit TO ' + q(r.vcpool_secrets));
-  sql.push(...require('../../lib/tenant-connector/postgres-sources').grants({
-    namespaces: { settings: ns.display_settings, registry: ns.registry, secrets: ns.secrets, control: ns.control }, reader: r.vcpool_definitions }));
-  return sql;
-}
 
 // The vcpool role document: its three connection files and its Vault token, beside the other roles'.
-function render ({ output, credentials, l, postgres, write }) {
+function render ({ output, credentials, postgres, write }) {
   const seeded = read(credentials);
   if (!seeded) { fs.rmSync(path.join(output, 'vcpool'), { recursive: true, force: true }); return null; }
-  const login = (role, password) => {
-    const url = new URL('postgres://' + postgres.host + ':' + postgres.port + '/' + encodeURIComponent(postgres.database));
-    url.username = role; url.password = password; return url.toString();
-  };
-  const activity = require('./credentials').read(credentials, ['activity_reader']).postgres.activity_reader;
-  const r = roles(l), files = {
-    ns_vcpool_secrets_pg: login(r.vcpool_secrets, seeded.postgres.vcpool_secrets),
-    ns_vcpool_activity_pg: login(l.roles.activity_reader, activity),
-    ns_vcpool_definitions_pg: login(r.vcpool_definitions, seeded.postgres.vcpool_definitions),
-    'vcpool-token': seeded.token
-  };
+  const url = require('./config').loginURL('vcpool', seeded.postgres.vcpool, postgres);
+  const files = { ns_vcpool_secrets_pg: url, ns_vcpool_activity_pg: url, ns_vcpool_definitions_pg: url, 'vcpool-token': seeded.token };
   for (const [name, text] of Object.entries(files)) write(path.join(output, 'vcpool', name), text + '\n');
   return Object.keys(files).length;
 }
 
-// Bootstrap steps, fresh and existing paths alike (bootstrap.js ensureDatabase and converge); no-ops without seeded
-// vcpool credentials. prepare creates any missing login (an existing one keeps its password) and returns the grants,
-// which bootstrap applies with every other grant; vault writes the policy and creates the token only when it is missing.
-async function prepare ({ admin, l, credentials }) {
-  const seeded = read(credentials);
-  if (!seeded) return { state: 'not-seeded', grants: [] };
-  const q = require('./config').quote, r = roles(l);
-  for (const kind of KINDS) {
-    if ((await admin.query('SELECT 1 FROM pg_roles WHERE rolname=$1', [r[kind]])).rowCount) continue;
-    // Hex only (value()), so the literal cannot leave its quotes.
-    await admin.query('CREATE ROLE ' + q(r[kind]) + " LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '" + seeded.postgres[kind] + "'");
-  }
-  return { state: 'ready', grants: grants(l) };
-}
-async function vault ({ l, credentials, request, rootToken }) {
+// Bootstrap's Vault step, fresh and existing paths alike (bootstrap.js converge); a no-op without seeded vcpool
+// credentials. Writes the policy and creates the token only when it is missing.
+async function vault ({ credentials, request, rootToken }) {
   const seeded = read(credentials);
   if (!seeded) return { vcpool: 'not-seeded' };
-  const policy = l.prefix + '_vcpool';
-  await request('sys/policies/acl/' + policy, { policy: 'path "' + l.mount + '/decrypt/tenant-data-*" { capabilities = ["update"] }' }, rootToken);
+  const plan = require('./config'), policy = plan.policy('vcpool');
+  await request('sys/policies/acl/' + policy, { policy: 'path "' + plan.MOUNT + '/decrypt/tenant-data-*" { capabilities = ["update"] }' }, rootToken);
   const created = await require('./registry-bootstrap').ensureToken({ request, rootToken, id: seeded.token, policy });
   return { vcpool: 'ready', tokenCreated: created };
 }
 
-module.exports = { KINDS, TOKEN, directory, seed, read, roles, grants, render, prepare, vault };
+module.exports = { KINDS, TOKEN, directory, seed, read, render, vault };

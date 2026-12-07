@@ -59,8 +59,8 @@ function checkEdgeSame (sharedText, composeText) {
   assert(sharedEdge(composeText) === sharedText, 'nginx.compose.conf must equal nginx.conf apart from upstream re-resolution');
   return true;
 }
-// PostgreSQL keeps reserved_connections slots for the clinical roles bootstrap
-// grants pg_use_reserved_connections (clinical-isolation.js).
+// PostgreSQL keeps reserved_connections slots for the evaluator and realtime group roles, which core's
+// baseline makes members of pg_use_reserved_connections (clinical-isolation.js).
 function checkClinicalReserve (config) {
   const command = config.services.postgres.command || [];
   const value = name => { const row = command.find(item => typeof item === 'string' && item.startsWith(name + '=')); return row ? Number(row.slice(name.length + 1)) : NaN; };

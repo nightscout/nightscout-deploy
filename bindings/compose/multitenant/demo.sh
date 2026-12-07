@@ -56,14 +56,12 @@ case "${1:-}" in
     ;;
   bootstrap)
     node build.js --check-image
-    node credentials.js add-owner-settings "$(dirname "$replica_file")/credentials"
     node seal.js add-seed "$(dirname "$replica_file")/credentials"
     exec "${compose[@]}" run --rm bootstrap
     ;;
   up)
     node build.js --check-image
     [ "$#" -eq 1 ] || exit 64
-    node credentials.js add-owner-settings "$(dirname "$replica_file")/credentials"
     node seal.js add-seed "$(dirname "$replica_file")/credentials"
     # admin and every role wait for the one-shot bootstrap (render, then provision) to complete.
     "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 90 admin

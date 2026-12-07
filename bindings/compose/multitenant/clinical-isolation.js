@@ -10,12 +10,12 @@
 //    only values an operator sets are rendered, and core supplies the rest.
 // 2. Reserved PostgreSQL connection slots for clinical roles: the server keeps
 //    reserved_connections slots that only members of pg_use_reserved_connections
-//    may use (PostgreSQL 16). Bootstrap grants that membership to the roles that
-//    produce and deliver clinical output and to nothing that serves REST, so API,
+//    may use (PostgreSQL 16). Core's baseline grants that membership to the
+//    evaluator and realtime group roles and to nothing that serves REST, so API,
 //    admin and UI pools cannot take the slots evaluator and realtime need.
 //
 // Each value is selected at preparation, recorded in .env and applied by Compose
-// (PostgreSQL command) and bootstrap (api environment, grants). The connection
+// (PostgreSQL command, api environment). The connection
 // defaults are synthetic reference values, not measured capacity limits.
 const NAMES = Object.freeze({
   restConcurrency: 'NS_API_REST_CONCURRENCY', restQueue: 'NS_API_REST_QUEUE',
@@ -33,12 +33,6 @@ const RANGES = Object.freeze({ restConcurrency: [1, 100000], restQueue: [0, 1000
   restRetryAfterSeconds: [1, 3600], maxConnections: [20, 10000], clinicalReserved: [1, 10000] });
 // PostgreSQL's superuser_reserved_connections default; this binding does not change it.
 const SUPERUSER_RESERVED = 3;
-// Roles whose connections produce or deliver clinical output. layout() role kinds.
-// display_reader and activity_reader are shared with the api role and are not
-// reserved; the api's own roles (api, readiness, root_writer, alarm, lifetime_api)
-// are never members.
-const CLINICAL_ROLE_KINDS = Object.freeze(['evaluator', 'realtime', 'outbox', 'suppression', 'lifetime_evaluator', 'lifetime_realtime']);
-
 // Declared PostgreSQL connection budget (decision pg-connection-budget): each
 // role process's pools (core lib/server/serve/pool-config.js, NS_POOL_<ROLE>_MAX,
 // defaults below) times its process count, plus about three transient health and
@@ -109,19 +103,8 @@ function apiEnvironment (selected = selection()) {
 function postgresArguments (selected = selection()) {
   return ['-c', 'max_connections=' + selected.maxConnections, '-c', 'reserved_connections=' + selected.clinicalReserved];
 }
-function clinicalRoles (layout) {
-  return CLINICAL_ROLE_KINDS.filter(kind => Object.hasOwn(layout.roles, kind)).map(kind => layout.roles[kind]);
-}
-function grants (layout, quote = require('./config').quote) {
-  const roles = clinicalRoles(layout);
-  if (!roles.includes(layout.roles.evaluator) || !roles.includes(layout.roles.realtime)) fail('Clinical roles missing from layout');
-  for (const kind of ['api', 'readiness', 'root_writer', 'alarm', 'display_reader', 'activity_reader']) {
-    if (roles.includes(layout.roles[kind])) fail('A REST-serving role cannot use reserved connections');
-  }
-  return roles.map(role => 'GRANT pg_use_reserved_connections TO ' + quote(role));
-}
 // .env lines recorded at preparation.
 function envLines (selected = selection()) {
   return Object.entries(NAMES).filter(([key]) => selected[key] !== null).map(([key, name]) => name + '=' + selected[key] + '\n').join('');
 }
-module.exports = { NAMES, DEFAULTS, REST_KEYS, SUPERUSER_RESERVED, CLINICAL_ROLE_KINDS, POOL_DEFAULTS, connectionBudget, selection, apiEnvironment, postgresArguments, clinicalRoles, grants, envLines };
+module.exports = { NAMES, DEFAULTS, REST_KEYS, SUPERUSER_RESERVED, POOL_DEFAULTS, connectionBudget, selection, apiEnvironment, postgresArguments, envLines };

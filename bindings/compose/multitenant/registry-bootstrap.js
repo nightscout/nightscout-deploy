@@ -8,11 +8,12 @@
 // policy is written (an unchanged body changes nothing), and a role token is created only when it is missing, so a
 // start never reissues a running role's token.
 const fail = code => Object.assign(new Error(code), { code });
-async function ensure ({ request, rootToken, layout: l, tokens }) {
-  const mounts = await request('sys/mounts', undefined, rootToken), mount = (mounts.data || mounts)[l.mount + '/'];
-  if (!mount) await request('sys/mounts/' + l.mount, { type: 'transit' }, rootToken);
+async function ensure ({ request, rootToken, tokens }) {
+  const { MOUNT, policy } = require('./config');
+  const mounts = await request('sys/mounts', undefined, rootToken), mount = (mounts.data || mounts)[MOUNT + '/'];
+  if (!mount) await request('sys/mounts/' + MOUNT, { type: 'transit' }, rootToken);
   else if (mount.type !== 'transit') throw fail('BOOTSTRAP_VAULT_MOUNT_CHANGED');
-  const rule = (route, caps) => 'path "' + l.mount + '/' + route + '" { capabilities = [' + caps.map(cap => '"' + cap + '"').join(',') + '] }';
+  const rule = (route, caps) => 'path "' + MOUNT + '/' + route + '" { capabilities = [' + caps.map(cap => '"' + cap + '"').join(',') + '] }';
   // Vault holds per tenant only the data key (decision deployment-signing-secret): every tenant
   // token-signing key is derived in process from the deployment signing secret, so no role holds
   // a Transit sign, HMAC or verify capability and provisioning manages only tenant-data-* keys.
@@ -24,8 +25,8 @@ async function ensure ({ request, rootToken, layout: l, tokens }) {
     provisioner: [rule('keys/tenant-data-*', ['create', 'read', 'update']), rule('encrypt/tenant-data-*', ['update'])],
   };
   for (const [name, rules] of Object.entries(policies)) {
-    await request('sys/policies/acl/' + l.prefix + '_' + name, { policy: rules.join('\n') }, rootToken);
-    await ensureToken({ request, rootToken, id: tokens[name], policy: l.prefix + '_' + name });
+    await request('sys/policies/acl/' + policy(name), { policy: rules.join('\n') }, rootToken);
+    await ensureToken({ request, rootToken, id: tokens[name], policy: policy(name) });
   }
   return { state: 'synthetic-infrastructure-ready' };
 }

@@ -20,9 +20,6 @@ x-app: &app
     # Opt-in sampled clinical stage records (core lib/diagnostics/clinical-stages.js);
     # empty is off. A fraction in (0,1] selects the same tenants in every role.
     NS_CLINICAL_STAGE_TRACE: ${NS_CLINICAL_STAGE_TRACE:-}
-    # The lean installation's storage key schema (core deployment-settings.js): the api, the
-    # evaluator and realtime refuse to start without it, and bootstrap installs it before the lean catalogues.
-    NS_STORAGE_KEYS_NAMESPACE: ${NS_STORAGE_KEYS_NAMESPACE:-nsdemo_storage_keys}
   networks: [backend]
   security_opt: [no-new-privileges:true]
   cap_drop: [ALL]
@@ -105,10 +102,6 @@ services:
       VAULT_ADDR: https://vault:8200
       NS_COMPOSE_BOOTSTRAP: "1"
       NS_MIGRATION_STATEMENT_TIMEOUT_MS:
-      NS_MIGRATION_INDEX_BUILD_TIMEOUT_MS:
-      NS_MIGRATION_LARGEST_RELATION_BYTES:
-      NS_MIGRATION_BUILD_BYTES_PER_SECOND:
-      NS_STORAGE_KEYS_NAMESPACE: ${NS_STORAGE_KEYS_NAMESPACE:-nsdemo_storage_keys}
       NS_SOURCE_COMMIT: ${NS_SOURCE_COMMIT:?Run prepare.js first}
       NS_DEPLOY_COMMIT: ${NS_DEPLOY_COMMIT:?Run prepare.js first}
       # Fixed service instances; maintenance still addresses every exact instance.
