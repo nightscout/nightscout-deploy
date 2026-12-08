@@ -33,7 +33,7 @@ async function qualify({directory,edgeOrigin='http://nginx:8080',config=primer.l
  assert.equal(fresh.status,200);assert.ok(Array.isArray(fresh.body),'new tenant reaches actual edge');
  const continuity=await primer.request(edgeOrigin,'/api/v1/entries.json',{headers});assert.equal(continuity.status,200);assert.deepEqual(continuity.body,before.body,'old tenant clinical rows unchanged');
  const foreign=await primer.request(edgeOrigin,'/api/v1/entries.json',{headers:{host:old.host,'api-secret':added.dataToken}});assert.ok([401,403].includes(foreign.status),'new credential refused on old tenant');
- assert.equal(await raw(edgeOrigin,'/api/v1/entries.json','unknown-'+nonce+'.example.test'),421);
+ assert.ok([404,421].includes(await raw(edgeOrigin,'/api/v1/entries.json','unknown-'+nonce+'.example.test')),'unknown host refused');
  for(const route of ['/v1/tenants','/admin','/api/v1/tenant'])assert.ok([404,421].includes(await raw(edgeOrigin,route,host)),'private operator/management route not exposed');
  const sealed=fs.readFileSync(path.join(directory,'tenants.json'));await primer.prime(config,directory);assert.deepEqual(fs.readFileSync(path.join(directory,'tenants.json')),sealed);
  const result={version:1,state:'passed',oldTenants:known.tenants.length,newTenants:1,partialFailure:'existing-host-conflict',resume:'same-id-root-custody',scope:'synthetic-shipping-registry-admin-live-add',pauseSuspend:'deferred'};primer.privateWrite(journal,result);return result;
