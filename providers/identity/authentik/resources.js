@@ -3,9 +3,10 @@
 const {isDeepStrictEqual}=require('node:util');
 const {fail}=require('../generic-oidc/adapter');
 const M=1048576;
-const BASE=['postgres','vault','bootstrap','feed-reader','admin','primer','api','realtime','evaluator','tenant-admin','ui','nginx','placement-operator','demo'];
+// The services of bindings/compose/multitenant/compose.yaml (sourceRoster refuses any difference; the unit test reads the file).
+const BASE=['postgres','vault','bootstrap','admin','devicestatus-seal','primer','api','realtime','evaluator','vcpool','tenant-admin','ui','nginx','demo'];
 function limit(cpus,mib,pids=256){return{cpus,mem_limit:mib*M,memswap_limit:mib*M,pids_limit:pids};}
-function application(apis){if(!Array.isArray(apis)||![1,2,4].includes(apis.length)||apis.some((s,i)=>s!==(i?'api-'+(i+1):'api')))fail('IDP_RESOURCE_ROSTER');const limits={postgres:limit(1.5,2048),vault:limit(.5,512),bootstrap:limit(1,1536),'feed-reader':limit(.5,384),admin:limit(.5,512),primer:limit(.5,512),realtime:limit(1,1024),evaluator:limit(1,1024),'tenant-admin':limit(.5,512),ui:limit(.25,256),nginx:limit(.25,128),'placement-operator':limit(.5,512),demo:limit(.5,512)};for(const name of apis)limits[name]=limit(1,768);return{services:limits};}
+function application(apis){if(!Array.isArray(apis)||![1,2,4].includes(apis.length)||apis.some((s,i)=>s!==(i?'api-'+(i+1):'api')))fail('IDP_RESOURCE_ROSTER');const limits={postgres:limit(1.5,2048),vault:limit(.5,512),bootstrap:limit(1,1536),admin:limit(.5,512),'devicestatus-seal':limit(.25,256),primer:limit(.5,512),realtime:limit(1,1024),evaluator:limit(1,1024),'tenant-admin':limit(.5,512),ui:limit(.25,256),nginx:limit(.25,128),vcpool:limit(.5,512),demo:limit(.5,512)};for(const name of apis)limits[name]=limit(1,768);return{services:limits};}
 function provider(){return{services:{'authentik-db':limit(1,1024),'authentik-server':limit(2,2048,512),'authentik-worker':limit(1,1536,512),'identity-edge':limit(.25,128)}};}
 function sourceRoster(text){const services=text.split('\nservices:\n')[1]?.split('\nnetworks:')[0];if(!services)fail('IDP_RESOURCE_SOURCE_ROSTER');const actual=[...services.matchAll(/^  ([a-z][a-z0-9-]*):$/gm)].map(m=>m[1]).sort();if(!isDeepStrictEqual(actual,[...BASE].sort()))fail('IDP_RESOURCE_SOURCE_ROSTER');return actual;}
 function validateOverlay(actual,expected){if(!isDeepStrictEqual(actual,expected))fail('IDP_RESOURCE_OVERLAY_CHANGED');return actual;}
