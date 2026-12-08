@@ -37,6 +37,8 @@ export)
   ;;
 provision-lost-acknowledgement|provision-admin-death)
   prefix="d$(openssl rand -hex 4 | cut -c1-7)"; count=${NS_DRILL_BATCH:-40}; batch "$prefix" "$count"
+  # Tenants other than this drill's are counted before the fault and must be unchanged after it (drills earlier in a run leave their own).
+  others=$(sql "SELECT count(*) FROM nightscout.tenant_registry WHERE state='active' AND tenant_id::text NOT LIKE '$prefix%'")
   ( client pv-op deploy/multitenant/prime.js add > "$drill_state/pv.out" 2>&1 || true ) &
   n=0; until [ "$(registry_count "$prefix")" -ge 1 ]; do n=$((n+1)); [ $n -gt 300 ] && break; sleep 0.1; done
   if [ "$mode" = provision-lost-acknowledgement ]; then
@@ -62,7 +64,7 @@ provision-lost-acknowledgement|provision-admin-death)
   step all-requested-admitted-after-retry "$(registry_count "$prefix")" "$count"
   step no-half-admitted-tenant-after-retry "$(incomplete "$prefix")" 0
   step custody-only-for-tenants-created-by-retry "$(custody "$prefix")" $((count - committed))
-  step seed-tenant-unaffected "$(sql "SELECT count(*) FROM nightscout.tenant_registry WHERE state='active' AND tenant_id::text NOT LIKE '$prefix%'")" "${NS_DRILL_OTHER_TENANTS:-2}"
+  step seed-tenant-unaffected "$(sql "SELECT count(*) FROM nightscout.tenant_registry WHERE state='active' AND tenant_id::text NOT LIKE '$prefix%'")" "$others"
   rm -f "$state/primer/add.json"
   # The batch's rows are not operator inputs: every later ops call republishes the roster and refuses a row
   # without a data token (a tenant answered `existing` is saved from its JWT alone), so drop them here.

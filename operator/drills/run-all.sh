@@ -30,6 +30,6 @@ run restore-interruption:operator-death-in-transaction "$here/drill-restore-inte
 run whole-deployment-recovery "$here/drill-whole-deployment-recovery.sh" "$out/backup-2"
 # Last: these leave tenants admitted without root custody (stop condition 4) on the drill deployment.
 run provision-lost-acknowledgement "$here/drill-operation-death.sh" provision-lost-acknowledgement
-NS_DRILL_OTHER_TENANTS=42 run provision-admin-death "$here/drill-operation-death.sh" provision-admin-death
+run provision-admin-death "$here/drill-operation-death.sh" provision-admin-death
 grep -c '"pass":true' "$log" | xargs printf '{"steps-passed":%s,'; grep -c '"pass":false' "$log" | xargs printf '"steps-failed":%s}\n'
 exit $bad
