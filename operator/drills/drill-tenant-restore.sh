@@ -15,7 +15,7 @@ step control-history-check-fails-before-restore "\"$(driver tr-c2 verify-history
 
 # Control: artifact content changed after export (digest field left as exported).
 other=$(printf '%s' "$digest" | tr '0-9a-f' '1-9a-f0')
-table="$state/artifacts/tenant-artifact-$digest/entries.entries.csv"
+table="$state/artifacts/tenant-artifact-$digest/entries.csv"
 cp -p "$table" "$state/drill/table-original.csv"
 printf '\n' >> "$table"
 refusal=$(driver tr-c3 restore $name --digest "$digest" | field error || true)
