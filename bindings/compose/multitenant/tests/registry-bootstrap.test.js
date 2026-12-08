@@ -28,7 +28,8 @@ test('policies hold only the data key; no Transit sign, HMAC or verify capabilit
     assert.doesNotMatch(policy, /hmac\/|verify\/|sign\/|tenant-signing|tenant-access|tenant-management|tenant-human/);
     assert.doesNotMatch(policy, /tenant-\*/);
   }
-  assert.match(policies.nightscout_provisioner, /keys\/tenant-data-\*/);
+  assert.match(policies.nightscout_provisioner, /keys\/tenant-data-\*" \{ capabilities = \["create","read","update","delete"\] \}/);
+  for (const name of ['nightscout_api', 'nightscout_owner-credentials']) assert.doesNotMatch(policies[name], /delete|keys\//);
   assert.equal(calls.filter(c => c.resource === 'auth/token/create').length, 3);
 });
 

@@ -74,7 +74,7 @@ what each can and cannot do.
 |---|---|---|
 | Bootstrap PostgreSQL administrator | bootstrap only | Runs `migrate up` and creates logins; never runtime serving. Needs no superuser: CREATEROLE, BYPASSRLS, CREATE on the database and ADMIN on `pg_use_reserved_connections` and `pg_read_all_stats` |
 | Vault root/unseal material | bootstrap only | Demo initialization/unseal, scoped key/policy/token creation |
-| Vault tokens | API, tenant-admin (decrypt), admin provisioning (create `tenant-data-*`, encrypt) | Only the per-tenant `data` key on the `nightscout_transit` mount; no Transit sign, HMAC or verify path and no root authority |
+| Vault tokens | API, tenant-admin (decrypt), admin provisioning (create `tenant-data-*`, encrypt; delete the key when a tenant's deletion is confirmed) | Only the per-tenant `data` key on the `nightscout_transit` mount; no Transit sign, HMAC or verify path and no root authority |
 | Deployment signing secret (`signing-secret`, `NS_SIGNING_SECRET_FILE`) | API, admin, tenant-admin | Every tenant token-signing key (data, management, human-data, human-management) is derived from it in process; a leak affects every tenant, so recovery is rotating it and invalidating outstanding tokens. Seeded once as `<credentials>/signing-secret` (not Vault material; Vault holds no copy). Compose renders it into the three role documents; Kubernetes makes it the one Secret `ns-signing-secret`. A fixture carries it: the Compose state directory holds the seed, and a Kubernetes restore re-creates the seed run's Secrets, this one among them |
 | nginx/UI | neither gets database or Vault credentials | Public routing and presentation only |
 

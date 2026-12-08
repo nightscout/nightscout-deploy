@@ -22,7 +22,9 @@ async function ensure ({ request, rootToken, tokens }) {
   const policies = {
     api: [rule('decrypt/tenant-data-*', ['update'])],
     'owner-credentials': [rule('decrypt/tenant-data-*', ['update'])],
-    provisioner: [rule('keys/tenant-data-*', ['create', 'read', 'update']), rule('encrypt/tenant-data-*', ['update'])],
+    // delete (with update on keys/<name>/config, which this path glob covers): a confirmed tenant
+    // deletion destroys the tenant's data key (decision tenant-deletion-irreversible).
+    provisioner: [rule('keys/tenant-data-*', ['create', 'read', 'update', 'delete']), rule('encrypt/tenant-data-*', ['update'])],
   };
   for (const [name, rules] of Object.entries(policies)) {
     await request('sys/policies/acl/' + policy(name), { policy: rules.join('\n') }, rootToken);

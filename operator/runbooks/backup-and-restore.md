@@ -63,8 +63,9 @@ If step 2 ends any other way, do not run it again. Read the persisted state and 
 
 What a tenant-local restore does not do (read-derived, `lib/tenant-lifecycle/README.md`): it does not
 bring back access credentials, authorization, secrets, owner configuration, checkpoints or alarm
-suppression from the artifact; it does not restore a tenant that was deleted and whose key retention
-window has ended; it cannot create a tenant on a different deployment.
+suppression from the artifact; it does not bring back a tenant whose deletion was confirmed (the rows
+are erased and the tenant's Vault key is destroyed; there is no undo); it cannot create a tenant on a
+different deployment.
 
 ## C. Cold backup of the whole deployment
 
