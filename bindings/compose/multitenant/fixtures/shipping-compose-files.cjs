@@ -13,7 +13,7 @@ function files({core,state}){
  const source=Object.fromEntries(environment);
  const realtime=require('../realtime-workers').selection(source);
  const evaluator=require('../evaluator-workers').selection(source);
- const selected=['compose.replicas.yaml',...(realtime?['compose.realtime.yaml']:[]),...(evaluator?['compose.evaluator.yaml']:[])];
+ const selected=['compose.replicas.yaml',...(realtime?['compose.realtime.yaml']:[]),...(evaluator?['compose.evaluator.yaml']:[]),'compose.writer.yaml'];  // prepare.js always writes the writer-driven overlay and demo.sh always composes it last
  const present=fs.readdirSync(state).filter(name=>/^compose\..*\.ya?ml$/.test(name));
  if(present.length!==selected.length||present.some(name=>!selected.includes(name)))fail();
  for(const name of selected){const stat=fs.lstatSync(path.join(state,name));if(!stat.isFile()||stat.isSymbolicLink())fail();}

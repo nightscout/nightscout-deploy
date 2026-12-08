@@ -15,10 +15,10 @@ async function qualify({directory,edgeOrigin='http://nginx:8080',config=primer.l
  // targeted API retries below preserve the exact tenant and root custody.
  const journal=path.join(directory,'live-add-qualification.json');fs.writeFileSync(journal,JSON.stringify({version:1,id,host,state:'started'})+'\n',{flag:'wx',mode:0o600});
  const spec={id,hosts:[host],issueRootSecret:true};
- // One valid new tenant plus a conflicting existing tenant exercises actual
+ // One valid new tenant plus a new tenant asking for an existing tenant's host exercises actual
  // per-tenant partial failure, not a synthetic transport exception.
  // The refused peer stops the run after the new tenant's row is saved.
- await assert.rejects(primer.provision({...config,seed:[spec,{id:old.id,hosts:['conflict-'+nonce+'.example.test'],issueRootSecret:true}]},directory),{code:'PRIMER_PROVISION_REFUSED'});
+ await assert.rejects(primer.provision({...config,seed:[spec,{id:crypto.randomUUID(),hosts:[old.host],issueRootSecret:true}]},directory),{code:'PRIMER_PROVISION_REFUSED'});
  const partial=JSON.parse(fs.readFileSync(path.join(directory,'tenants.json')));
  assert.deepEqual(partial.tenants.filter(row=>row.id!==id),known.tenants);
  const added=partial.tenants.find(row=>row.id===id);assert.ok(added?.dataToken&&added?.ownerSubject&&added?.rootSecret);
