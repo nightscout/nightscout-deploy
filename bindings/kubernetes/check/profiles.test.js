@@ -357,9 +357,9 @@ test('only the lab client argument changes between ten and ten thousand tenants'
     evaluator.resources.requests.memory = '';
     evaluator.resources.limits.memory = '';
     evaluator.command = evaluator.command.filter(arg => !arg.startsWith('--max-old-space-size='));
-    // api memory follows the roster (every api Pod caches every tenant it meets): 245 + 0.148 MiB per tenant.
+    // api memory is the same for every roster (no per-tenant api state since X-1): 288 MiB.
     const api = roleContainer(manifests, 'api');
-    assert.equal(api.resources.requests.memory, expectedCount === 10 ? '247Mi' : '1725Mi');
+    assert.equal(api.resources.requests.memory, '288Mi');
     api.resources.requests.memory = '';
     api.resources.limits.memory = '';
     api.command = api.command.filter(arg => !arg.startsWith('--max-old-space-size='));

@@ -28,10 +28,9 @@
 //                     realtime heap is 0.75 x its limit; the requalification watches ELU and GC under it.
 //   edge (nginx) request = ceil(baseMiB + perTenantMiB x tenantCount), limit 2 x request (a line through the two
 //                     measured points 3k 272 and 10k 720 MiB, n = 1 each).
-//   api memory request = baseMiB + perTenantMiB x tenantCount, every api Pod (API-MEMORY-SIZING): each Pod
-//                     caches a service per tenant it meets (core api-tenant-cache.js) and the edge spreads every
-//                     tenant over every Pod (no affinity), so the roster, not the replica count, sizes it.
-//                     The cache stops growing at core's cap (10,000 tenants per Pod).
+//   api memory request = requestMiB on every api Pod, whatever the roster (DEPLOY-READINESS, 2026-12-15): core
+//                     X-1 (STATELESS-API-PORTS) removed the per-tenant api cache, so no api state grows with
+//                     tenants; the request is the typical working set measured at 3k.
 //   residentMax     = min(tenantCount, ceil(mean + z × sqrt(mean × (1 − 1/K)))), mean = tenantCount / K,
 //                     z = residentHeadroomZ (default 4.5). Ownership is sha256-range-v1 over tenant ids
 //                     unknown at render time, so the busiest slice is Binomial(tenantCount, 1/K) above the
@@ -107,13 +106,15 @@
     // Vault and its unseal sidecar (A.5): measured vault 116 MiB at 10k.
     vaultLimitMiB: 256,
     unsealLimitMiB: 64,
-    // api working set per Pod once its tenant cache is warm (about 1 h of load; rare routes build their parts last).
-    // Measured (lane API-MEMORY-SIZING, 2026-12-05), a line through two warmed points, n = 1 each: bm10kd2's 7 api Pods
-    // at 8,990 tenants met, metrics-server working set 1,576 MiB mean (22:10-22:27Z, 476 samples, largest 1,712), and
-    // soak s6's 2 Pods at 200 tenants, process RSS 275 MiB (hours 20-27; no working-set series). 0.148 MiB is about
-    // 155 kB per tenant, above the old-space 122 kB (API-HEAP) and below a fully built tenant's 193 kB (lab, every
-    // route reached: read the route mix before trusting the slope). Not an input: refit from a run.
-    apiMemory: { baseMiB: 245, perTenantMiB: 0.148 },
+    // api working set per Pod (requests-typical-scheduler-decides: the request is typical use). Measured on the paid
+    // 3k runs of the candidate line after X-1 removed the api tenant cache (metrics-server working set, 2 Pods steady,
+    // 4 across the rolling restart): 2026-12-10 relaunch (core efc6b883b) median 277, max 312 MiB over the restart
+    // span; 2026-12-14 E2 run (core 79a96ca3a) steady median 254, max 270, restart median 272, max 314 MiB. 288 is
+    // the larger median rounded up to 32 MiB; the limit (1.75 x, 504 MiB) is 1.6 x the largest sample. The same figure
+    // for every tier: nothing in the api grows with tenants since X-1 (read-derived; 1k, 5k and 10k are not measured
+    // on it). Replaces 245 + 0.148 MiB per tenant (06e0cb6, fitted when every Pod cached every tenant it met).
+    // Not an input: refit from a run.
+    apiMemory: { requestMiB: 288 },
     residentHeadroomZ: 4.5,
     // A tier with `slices` sizes max_connections for this multiple of its own K per role (K-CHANGE-A1): a
     // K change inside it does not restart PostgreSQL. The same multiple bounds the old set the namespace
@@ -214,7 +215,7 @@
     local realtimeLineMiB = std.ceil((rm.baseMiB + rm.perBusiestMiB * busiestRt) / rm.roundMiB) * rm.roundMiB;
     local realtimeRequestMiB = if std.objectHas(std.get(tierRoleRequests, 'realtime', {}), 'memory') then $.mib(tierRoleRequests.realtime.memory) else realtimeLineMiB;
     local edgeRequestMiB = std.ceil(d.edgeMemory.baseMiB + d.edgeMemory.perTenantMiB * c.tenantCount);
-    local apiRequestMiB = std.ceil(d.apiMemory.baseMiB + d.apiMemory.perTenantMiB * c.tenantCount);
+    local apiRequestMiB = d.apiMemory.requestMiB;
     {
       pools: p,
       perPod: perPod,
@@ -252,8 +253,7 @@
       },
       api: {
         tenants: c.tenantCount,
-        baseMiB: d.apiMemory.baseMiB,
-        perTenantMiB: d.apiMemory.perTenantMiB,
+        rule: 'measured typical working set at 3k, the same for every roster (no per-tenant api state since X-1)',
         memoryRequestMiB: apiRequestMiB,
         limitMiB: limitOf(apiRequestMiB),
         heapMiB: heapOf(limitOf(apiRequestMiB)),

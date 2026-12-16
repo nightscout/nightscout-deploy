@@ -383,15 +383,13 @@ replaces the factor and the heap follows it; an authored limit below the request
 and K=8 the render plans 1,399 residents, an 8,437 MiB request, a 14,765 MiB limit and an 11,073 MiB heap ceiling per evaluator.
 Realtime with no tier request uses `400 + 5.7 x busiest slice` (mean + 3 sd), rounded up to 100 MiB; nginx `80 + 0.064 x tenants`
 (limit 2 x); PostgreSQL's limit is 1.25 x its request.
-The api memory request is `245 + 0.148 x tenantCount` MiB on every api Pod, with a limit of 1.75 x it and a heap of 0.75 x the limit
-(`connectionBudget.api` in the inventory): each Pod caches a service for every tenant it meets
-(core `api-tenant-cache.js`), and the edge spreads every tenant over every Pod, so the roster sizes it, not
-the replica count. The line runs through two warmed points (n = 1 each): 7 api Pods at 8,990 tenants met in
-the 2026-12-04 10k rolling-restart run, working set 1,576 MiB mean after about 1 h of load (largest 1,712),
-and 2 Pods at 200 tenants in a 26 h soak, RSS 275 MiB. The cache fills over about an hour, as rarer routes
-reach each tenant; a route mix that builds every storage port for every tenant costs about 193 kB per tenant
-(lab), not 155. Requests: 1k 393Mi, 3k 689Mi, 5k 985Mi, 10k 1725Mi. Core caps the cache at 10,000 tenants per
-Pod (`NS_POOL_API_TENANT_CACHE_MAX`); above that it evicts. An authored `resources.api.requests.memory` wins.
+The api memory request is 288 MiB on every api Pod at every tier, with a limit of 1.75 x it (504 MiB) and a heap of
+0.75 x the limit (378 MiB) (`connectionBudget.api` in the inventory). It is the typical working set measured on the paid
+3k runs after core X-1 removed the api's per-tenant cache: median 277 MiB (largest 312) on 2026-12-10, median 254 steady
+and 272 across the rolling restart (largest 314) on 2026-12-14, n = 1 each. Nothing in the api grows with the roster
+any more, so 1k, 5k and 10k take the same figure (read-derived; not measured on that core). It replaces
+`245 + 0.148 x tenantCount` (requests 393Mi at 1k, 689Mi at 3k, 985Mi at 5k, 1725Mi at 10k), fitted when every
+Pod cached every tenant it met. An authored `resources.api.requests.memory` wins.
 `PREDICTIONS_MAX_SIZE`, the single-site cap on each OpenAPS prediction curve an API v1 device
 status stores, is set with a `roleEnv.api` row (for example `{ "name": "PREDICTIONS_MAX_SIZE",
 "value": "48" }`). Every API replica gets it, and core gives every tenant that one value with the
