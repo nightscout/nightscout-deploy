@@ -41,7 +41,7 @@ The operator uses its own private pool of one connection. The procedures below w
 |---|---|
 | a planned realtime rolling restart (expected length, what followers see) | [realtime-rolling-restart.md](realtime-rolling-restart.md) |
 | whole-deployment cold backup and restore (the three claims and the deployment Secrets) | [backup-and-restore.md](backup-and-restore.md#e-kubernetes), drill `../drills/k8s-backup-restore.sh` |
-| Vault: unseal, the admin and tenant-admin tokens (they expire after 24 h), rotation, key destruction on deletion, restore with PostgreSQL | [vault.md](vault.md) |
+| Vault: unseal, the roles' Vault Agents and the fixed-id token fallback, rotation, key destruction on deletion, restore with PostgreSQL | [vault.md](vault.md) |
 
 ## Historical rehearsal on the pinned revision
 
@@ -210,6 +210,7 @@ a registry entry.
 
 Each of these is `UNMEASURED` here: an in-place upgrade or rollback of an existing deployment; an
 online (hot) backup or point-in-time recovery; a restore across hosts with a different state path or
-a different Vault; expired or revoked service credentials (the lab binding's Vault tokens last 24
-hours and are not renewed; the Vault Agent binding is the renewing path); realtime worker placement
+a different Vault; expired or revoked service credentials (the Compose binding's Vault tokens last 24
+hours and are not renewed; the Kubernetes binding renews every role's token through its Vault Agent,
+[vault.md](vault.md)); realtime worker placement
 moves; more than one API instance; a tenant under real load; recovery time as a bound.

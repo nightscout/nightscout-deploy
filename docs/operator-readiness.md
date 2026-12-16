@@ -28,22 +28,56 @@ this lane or quoted from a run's record) or **read-derived** (from reading sourc
 | Connector share | an operator figure; recorded as an assumption | assumption | below |
 | Provider backup and restore drill | script `operator/drills/k8s-backup-restore.sh`, rehearsed once on kind on the candidate; the provider run is a proposal | kind measured; provider not run | `operator/drills/README.md`, proposal below |
 | Vault runbook | unseal (existing), the admin and tenant-admin tokens, rotation, key destruction on deletion, restore with PostgreSQL; rehearsed steps labelled | measured where rehearsed, else read-derived | `operator/runbooks/vault.md` |
+| Vault token expiry | admin, tenant-admin and vcpool renew through their own Vault Agent; manual renewal kept as the fallback (2026-12-16) | measured on kind | `lib/ns/nightscout.libsonnet`, `ops/vault-kubernetes-auth.js`, section below |
 | Realtime rolling restart | procedure, expected length and the late-alarm caveat | lengths measured (paid runs); procedure read-derived | `operator/runbooks/realtime-rolling-restart.md` |
 | Runbook accuracy | sentences naming retired mechanisms corrected (list in the lane handoff) | read-derived against core `79a96ca3a` | `operator/runbooks/` |
 | api memory request | 288 MiB at every tier (limit 504, heap 378) | figures measured at 3k; flat across tiers read-derived | `bindings/kubernetes/lib/ns/connection-budget.libsonnet` |
 
-**Found in this lane, open (needs a decision): the admin and tenant-admin Vault tokens expire 24 h after the last
-provision run.** Measured on kind: both tokens have `creation_ttl` 86,400 s, renewable, not periodic; with the admin
-token revoked (standing in for expiry) provisioning is refused (`TENANT_PROVISION_VAULT_REFUSED`); re-running the
-provision Job re-issues the same id. Read-derived: core does not renew these tokens (no `renew-self` in `lib/`), and the
-binding runs the provision Job only at apply, so a deployment that runs longer than a day without a re-apply cannot
-provision tenants, destroy a deleted tenant's key, enter tenant secrets or use tenant-admin's owner credentials. The
-opt-in vcpool role's decrypt-only token is made the same way (`compose/multitenant/vcpool.js` calls the same
-`ensureToken`, read-derived; vcpool was not enabled in the kind run), so connectors would stop pulling at the same point.
-Serving tenants is not affected. Options: (a) give admin, tenant-admin and vcpool the Vault Agent sidecar and Kubernetes auth
-the api already has (no core change; both read the token file at every call); (b) periodic tokens plus a renewal in
-core; (c) an operator CronJob that renews or re-runs provision daily. Recommendation: (a), the mechanism already built and
-measured for the api. Until then `operator/runbooks/vault.md` gives the manual renewal.
+## Vault token expiry (closed 2026-12-16)
+
+**Found by DEPLOY-READINESS:** the admin and tenant-admin Vault tokens expired 24 h after the last provision run.
+Measured on kind: both tokens have `creation_ttl` 86,400 s, renewable, not periodic; with the admin token revoked
+(standing in for expiry) provisioning is refused (`TENANT_PROVISION_VAULT_REFUSED`); re-running the provision Job
+re-issues the same id. Read-derived: core does not renew these tokens (no `renew-self` in `lib/`; it reads the token
+file at every call, `lib/secrets/vault-token-source.js`), and the binding runs the provision Job only at apply. The
+opt-in vcpool role's decrypt-only token is made the same way (`compose/multitenant/vcpool.js`, same `ensureToken`).
+Serving tenants is not affected.
+
+**Closed by option (a), the maintainer's choice of 2026-12-16 (no core change):** admin, tenant-admin and vcpool carry
+the api's Vault Agent sidecar (`lib/ns/nightscout.libsonnet` `agentSidecar`), each as its own service account bound to
+its own Kubernetes auth role with that role's own policy plus token renew and lookup (`ops/vault-kubernetes-auth.js`,
+`NS_VAULT_K8S_ROLES`), and each reads the sink through `NS_VAULT_TOKEN_FILE`, which core already reads for all three
+(`lib/server/serve/deployment-settings.js` `vault()`). No new input: the token TTLs are the api's `vaultAgent` values.
+The render check `check/invariants.js` `vault-agent-token-source` fails a Vault-calling role without its own Agent
+(red control: the previous render fails it six times, for admin and tenant-admin).
+
+**Evidence (kind, one node, core `79a96ca3a`, app image `rq9-app-79a96ca3a-d6428e4`, vcpool on, n = 1 per render;
+measured).** The same check on each render: renew the admin, tenant-admin and vcpool fixed-id tokens down to a 60 s
+TTL, wait 125 s, run admin provisioning (one tenant), a tenant-admin subject create (which decrypts the tenant's
+legacy root secret) and wait for vcpool's next connector poll (it decrypts the three connector references), then run
+the first two again after the Agent maximum TTL. A Vault audit device recorded which policy made each call.
+
+| | previous render (`12521b3`) | this render, Agent TTL 60 s, maximum 150 s |
+|---|---|---|
+| fixed-id tokens at 125 s | 403, expired | 403, expired |
+| admin provisioning at 125 s | refused, `TENANT_PROVISION_VAULT_REFUSED` (audit: invalid token) | created (audit: `nightscout_vault_agent_admin`) |
+| tenant-admin subject create at 125 s | 503 `SUBJECT_ADMIN_STORE_UNAVAILABLE` (audit: invalid token) | 200 (audit: `nightscout_vault_agent_tenant_admin`) |
+| vcpool connector poll after 120 s | `setup:SECRETS_PROVIDER_REFUSED` at 186 s | 3 decrypts at 294 s (audit: `nightscout_vault_agent_vcpool`), source reached |
+| both actions again | refused at 231 s | succeeded at 337 s |
+| Agent logins | none | each role every 150 s (3 or 4 per role in the 6.5 min window), renewals between |
+
+Also measured: applying this render over a running deployment of the previous one (provision Job deleted first)
+bound the new roles in 9 s and rolled admin, tenant-admin and vcpool out in 13 s with no restarts; provisioning and a
+subject create then succeeded with the old fixed-id tokens expired. The fallback in `operator/runbooks/vault.md`
+(admin pointed back at its fixed-id token, provision re-run, back to the sink) worked for admin. Not measured: a
+24 h run at the default TTLs, and the Agents on a provider cluster. Lab scripts and outputs: retained evidence
+`vault-sidecar-20261216` (local).
+
+**Compose has the same gap and it is not closed here.** The Compose binding's admin, tenant-admin and vcpool read the
+same 24 h fixed-id tokens; its opt-in Agent overlay (`bindings/compose/vault-agent/`, AppRole) serves only the api
+instances, and the base tree has no Agent at all, so there the api's token is the same kind too (read-derived). Each
+`up` re-runs bootstrap, which recreates a token that has expired. Compose is the one-host lab binding; whether it needs
+per-role Agents is a separate decision.
 
 ## Provisioning throughput (measured once, kind)
 
