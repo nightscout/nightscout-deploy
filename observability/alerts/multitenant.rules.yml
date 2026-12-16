@@ -1,21 +1,34 @@
-# Prometheus alert rules for a multitenant deployment. Every expression reads a metric that core
-# exports with NS_METRICS=true (lib/metrics/index.js at cgm-remote-monitor 2dee799c8) or the
-# standard postgres_exporter / Prometheus `up` series. No label carries a tenant id.
-# Thresholds follow the latency-objectives decision: p95 30 s planning objective, 120 s clinical
-# deadline. They are starting points, not measured production values: tune them against the
-# first operator deployment. Job and workload labels match the lab scrape config
-# (bindings/kubernetes/lib/ns/lab-metrics.libsonnet): job="roles" with workload=<role>, and
-# job="postgres" for postgres_exporter.
+# Prometheus alert rules for a multitenant deployment. Every nightscout_* and nodejs_* name is a metric
+# core exports with NS_METRICS=true (lib/metrics/index.js and the client library's default metrics at
+# cgm-remote-monitor 79a96ca3a; `names-check.js` checks this against a core tree). The rest are the
+# standard postgres_exporter, kubelet/cAdvisor and Prometheus `up` series. No label carries a tenant id.
+#
+# Thresholds that carry a decided number (alignment docs/30-design/tenancy/contracts.md):
+#   - 120 s: the clinical deadline from acceptance (C5(1));
+#   - 2 s p95: tier T1 at planned peak (C5(2)), the latency C5(3)'s CPU limit sizes a slice for;
+#   - live heap at or below two thirds of the heap ceiling (C5(3) memory limit; with the binding's heap
+#     ceiling at 0.75 x the container limit, that is half the limit);
+#   - PostgreSQL CPU at or below 0.8 of the node's vCPU (C5(3) PostgreSQL node);
+#   - PostgreSQL volume at 70 % used (C5(6)).
+# Every other threshold (pending tenants, refusal rate, event loop, clock offset, connections, replica lag,
+# long transactions) is a starting point with no decided number behind it: tune it against the first
+# operator deployment. Alerts are operator signals; none of them is a capacity-run gate.
+#
+# Job and workload labels match the lab scrape config (bindings/kubernetes/lib/ns/lab-metrics.libsonnet):
+# job="roles" with workload=<role>, and job="postgres" for postgres_exporter. The heap, PostgreSQL CPU and
+# volume rules also need the operator's kubelet/cAdvisor scrape (container_spec_memory_limit_bytes,
+# container_cpu_usage_seconds_total, machine_cpu_cores, kubelet_volume_stats_*), which the lab config does
+# not include; change the matchers if your Prometheus labels differ.
 groups:
   - name: nightscout-multitenant-delivery
     rules:
       - alert: NightscoutEvaluatorCompletionLagHigh
         expr: |
-          histogram_quantile(0.95, sum by (le, slice) (rate(nightscout_evaluator_completion_lag_seconds_bucket[5m]))) > 30
+          histogram_quantile(0.95, sum by (le, slice) (rate(nightscout_evaluator_completion_lag_seconds_bucket[5m]))) > 2
         for: 10m
         labels: {severity: warning}
         annotations:
-          summary: "Evaluator slice {{ $labels.slice }} p95 completion lag is above the 30 s planning objective"
+          summary: "Evaluator slice {{ $labels.slice }} p95 completion lag is above 2 s (tier T1 at planned peak): the slice is past its planned density; add evaluator slices at a planned restart"
           runbook: docs/30-design/tenancy/operations-runbook.md#evaluator-lag
       - alert: NightscoutEvaluatorCompletionLagClinical
         expr: |
@@ -47,18 +60,18 @@ groups:
           runbook: docs/30-design/tenancy/operations-runbook.md#evaluator-lag
       - alert: NightscoutRealtimeFrameLagHigh
         expr: |
-          histogram_quantile(0.95, sum by (le) (rate(nightscout_realtime_frame_lag_seconds_bucket[5m]))) > 10
+          histogram_quantile(0.95, sum by (le) (rate(nightscout_realtime_frame_lag_seconds_bucket[5m]))) > 2
         for: 10m
         labels: {severity: warning}
         annotations:
-          summary: "Realtime p95 frame lag (completed output known to frame sent) is above 10 s"
+          summary: "Realtime p95 frame lag (completed output known to frame sent) is above 2 s (tier T1 at planned peak); this is part of the upload-to-frame stage, so that stage is later still"
           runbook: docs/30-design/tenancy/operations-runbook.md#realtime-lag
       - alert: NightscoutRealtimePendingOldest
-        expr: max by (pod) (nightscout_realtime_pending_oldest_age_seconds) > 60
+        expr: max by (pod) (nightscout_realtime_pending_oldest_age_seconds) > 120
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: critical}
         annotations:
-          summary: "Realtime {{ $labels.pod }} holds a completed-output notice unpublished for more than 60 s"
+          summary: "Realtime {{ $labels.pod }} holds a completed-output notice unpublished for more than 120 s; frames to followers are past the clinical deadline"
           runbook: docs/30-design/tenancy/operations-runbook.md#realtime-lag
       - alert: NightscoutStageClockSkew
         expr: sum by (stage) (increase(nightscout_stage_lag_negative_total[15m])) > 0
@@ -91,6 +104,17 @@ groups:
         annotations:
           summary: "{{ $labels.workload }} {{ $labels.pod }} event loop is more than 90% busy"
           runbook: docs/30-design/tenancy/operations-runbook.md#evaluator-lag
+      - alert: NightscoutHeapAboveSizingMargin
+        # Live heap after a major GC ~ the lowest heap used over 30 min. The binding sets the heap ceiling to
+        # 0.75 x the container limit, so two thirds of the ceiling is half the limit (C5(3) memory limit).
+        expr: |
+          max by (pod, workload) (min_over_time(nodejs_heap_size_used_bytes{job="roles"}[30m]))
+            / on (pod) group_left max by (pod) (container_spec_memory_limit_bytes{container=~"api|evaluator|realtime|tenant-admin"}) > 0.5
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.workload }} {{ $labels.pod }} live heap is above two thirds of its heap ceiling (C5(3) memory limit): raise the role's memory request, or K for a slice role, at a planned restart"
+          runbook: docs/30-design/tenancy/contracts.md#c5-capacity-latency
       - alert: NightscoutRoleDown
         expr: up{job="roles"} == 0
         for: 2m
@@ -120,13 +144,23 @@ groups:
         annotations:
           summary: "PostgreSQL is not answering the exporter"
           runbook: docs/30-design/tenancy/operations-runbook.md#postgresql-restart-and-failover
+      - alert: PostgresCpuAbovePlanningMargin
+        # C5(3) PostgreSQL node: the node holds its tenants while PostgreSQL CPU stays at or below 0.8 of the node's vCPU.
+        expr: |
+          sum by (instance) (rate(container_cpu_usage_seconds_total{container="postgres",pod="postgres-0"}[5m]))
+            / on (instance) max by (instance) (machine_cpu_cores) > 0.8
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "PostgreSQL uses more than 0.8 of its node's vCPU (the C5(3) planning margin): grow the node vertically at a planned restart"
+          runbook: docs/30-design/tenancy/contracts.md#c5-capacity-latency
       - alert: PostgresVolumeUsageHigh
         expr: max by (persistentvolumeclaim) (kubelet_volume_stats_used_bytes{persistentvolumeclaim="data-postgres-0"} / kubelet_volume_stats_capacity_bytes{persistentvolumeclaim="data-postgres-0"}) > 0.70
         for: 15m
         labels: {severity: warning}
         annotations:
           summary: "PostgreSQL data volume {{ $labels.persistentvolumeclaim }} is more than 70% full. Grow the volume online now: about 30% is left, which at the projected growth is months, not days. A full volume stops PostgreSQL, and every site on it."
-          runbook: bindings/kubernetes/README.md#sizing-the-postgresql-volume
+          runbook: bindings/kubernetes/README.md#postgresql-sizing-and-its-own-node
       - alert: PostgresConnectionsNearLimit
         expr: sum by (pod) (pg_stat_activity_count) / max by (pod) (pg_settings_max_connections) > 0.85
         for: 5m
@@ -137,7 +171,7 @@ groups:
         expr: changes(pg_postmaster_start_time_seconds[10m]) > 0
         labels: {severity: warning}
         annotations:
-          summary: "PostgreSQL {{ $labels.pod }} restarted; expect a warm-up of tenant caches"
+          summary: "PostgreSQL {{ $labels.pod }} restarted; expect slower reads while its buffer cache warms"
           runbook: docs/30-design/tenancy/operations-runbook.md#warm-up-after-restart
       - alert: PostgresReplicationLagHigh
         expr: max(pg_replication_lag_seconds) > 30

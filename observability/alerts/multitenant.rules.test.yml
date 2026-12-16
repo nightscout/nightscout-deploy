@@ -117,7 +117,7 @@ tests:
           - exp_labels: {severity: warning, persistentvolumeclaim: data-postgres-0}
             exp_annotations:
               summary: "PostgreSQL data volume data-postgres-0 is more than 70% full. Grow the volume online now: about 30% is left, which at the projected growth is months, not days. A full volume stops PostgreSQL, and every site on it."
-              runbook: bindings/kubernetes/README.md#sizing-the-postgresql-volume
+              runbook: bindings/kubernetes/README.md#postgresql-sizing-and-its-own-node
   - interval: 1m
     input_series:
       - series: 'kubelet_volume_stats_used_bytes{persistentvolumeclaim="data-postgres-0"}'
@@ -127,4 +127,84 @@ tests:
     alert_rule_test:
       - eval_time: 20m
         alertname: PostgresVolumeUsageHigh
+        exp_alerts: []
+  # Fires: every completion takes about 3 s, so the slice's p95 is above the 2 s T1 planned-peak bound.
+  - interval: 1m
+    input_series:
+      - series: 'nightscout_evaluator_completion_lag_seconds_bucket{slice="1",le="2"}'
+        values: '0+0x20'
+      - series: 'nightscout_evaluator_completion_lag_seconds_bucket{slice="1",le="5"}'
+        values: '0+60x20'
+      - series: 'nightscout_evaluator_completion_lag_seconds_bucket{slice="1",le="+Inf"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: NightscoutEvaluatorCompletionLagHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, slice: "1"}
+            exp_annotations:
+              summary: "Evaluator slice 1 p95 completion lag is above 2 s (tier T1 at planned peak): the slice is past its planned density; add evaluator slices at a planned restart"
+              runbook: docs/30-design/tenancy/operations-runbook.md#evaluator-lag
+      - eval_time: 15m
+        alertname: NightscoutEvaluatorCompletionLagClinical
+        exp_alerts: []
+  # Fires at 200 s unpublished; quiet at 60 s (below the 120 s deadline).
+  - interval: 1m
+    input_series:
+      - series: 'nightscout_realtime_pending_oldest_age_seconds{pod="realtime-k2-0",job="roles"}'
+        values: '0 0 200 200 200 200'
+      - series: 'nightscout_realtime_pending_oldest_age_seconds{pod="realtime-k2-1",job="roles"}'
+        values: '60 60 60 60 60 60'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NightscoutRealtimePendingOldest
+        exp_alerts:
+          - exp_labels: {severity: critical, pod: realtime-k2-0}
+            exp_annotations:
+              summary: "Realtime realtime-k2-0 holds a completed-output notice unpublished for more than 120 s; frames to followers are past the clinical deadline"
+              runbook: docs/30-design/tenancy/operations-runbook.md#realtime-lag
+  # Live heap: evaluator-k2-0's lowest heap over 30 min is 600 of a 1,000 limit (above half: fires);
+  # evaluator-k2-1 peaks at 700 but falls to 400 after each collection (quiet).
+  - interval: 1m
+    input_series:
+      - series: 'nodejs_heap_size_used_bytes{job="roles",pod="evaluator-k2-0",workload="evaluator"}'
+        values: '600+0x70'
+      - series: 'nodejs_heap_size_used_bytes{job="roles",pod="evaluator-k2-1",workload="evaluator"}'
+        values: '700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700 400 700'
+      - series: 'container_spec_memory_limit_bytes{container="evaluator",pod="evaluator-k2-0",instance="node-a"}'
+        values: '1000+0x70'
+      - series: 'container_spec_memory_limit_bytes{container="evaluator",pod="evaluator-k2-1",instance="node-a"}'
+        values: '1000+0x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: NightscoutHeapAboveSizingMargin
+        exp_alerts:
+          - exp_labels: {severity: warning, pod: evaluator-k2-0, workload: evaluator}
+            exp_annotations:
+              summary: "evaluator evaluator-k2-0 live heap is above two thirds of its heap ceiling (C5(3) memory limit): raise the role's memory request, or K for a slice role, at a planned restart"
+              runbook: docs/30-design/tenancy/contracts.md#c5-capacity-latency
+  # PostgreSQL CPU: 13.6 of 16 cores (0.85) fires; 8 of 16 (0.5) on another node stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'container_cpu_usage_seconds_total{container="postgres",pod="postgres-0",instance="pg-node"}'
+        values: '0+816x70'
+      - series: 'machine_cpu_cores{instance="pg-node"}'
+        values: '16+0x70'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: PostgresCpuAbovePlanningMargin
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: pg-node}
+            exp_annotations:
+              summary: "PostgreSQL uses more than 0.8 of its node's vCPU (the C5(3) planning margin): grow the node vertically at a planned restart"
+              runbook: docs/30-design/tenancy/contracts.md#c5-capacity-latency
+  - interval: 1m
+    input_series:
+      - series: 'container_cpu_usage_seconds_total{container="postgres",pod="postgres-0",instance="pg-node"}'
+        values: '0+480x70'
+      - series: 'machine_cpu_cores{instance="pg-node"}'
+        values: '16+0x70'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: PostgresCpuAbovePlanningMargin
         exp_alerts: []
