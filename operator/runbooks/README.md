@@ -40,7 +40,7 @@ The operator uses its own private pool of one connection. The procedures below w
 | situation | runbook |
 |---|---|
 | a planned realtime rolling restart (expected length, what followers see) | [realtime-rolling-restart.md](realtime-rolling-restart.md) |
-| Vault seals itself again after a restart | [host-and-dependency-replacement.md](host-and-dependency-replacement.md#kubernetes-binding) |
+| Vault: unseal, the admin and tenant-admin tokens (they expire after 24 h), rotation, key destruction on deletion, restore with PostgreSQL | [vault.md](vault.md) |
 
 ## Historical rehearsal on the pinned revision
 

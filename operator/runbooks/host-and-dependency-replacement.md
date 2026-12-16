@@ -97,6 +97,8 @@ A key beside Vault suits the lab: whoever can read the namespace's Secrets, a no
 Vault. Production holds the unseal root of trust outside the cluster: a cloud KMS, a transit Vault, or an
 HSM (HSM auto-unseal needs Vault Enterprise).
 
+Tokens, rotation, key destruction and restore: [vault.md](vault.md).
+
 ## Replacing the host
 
 There is no procedure that moves a running deployment. Replacement is: a cold backup exists; the new
