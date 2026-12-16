@@ -37,8 +37,10 @@ provision run.** Measured on kind: both tokens have `creation_ttl` 86,400 s, ren
 token revoked (standing in for expiry) provisioning is refused (`TENANT_PROVISION_VAULT_REFUSED`); re-running the
 provision Job re-issues the same id. Read-derived: core does not renew these tokens (no `renew-self` in `lib/`), and the
 binding runs the provision Job only at apply, so a deployment that runs longer than a day without a re-apply cannot
-provision tenants, destroy a deleted tenant's key, enter tenant secrets or use tenant-admin's owner credentials.
-Serving tenants is not affected. Options: (a) give admin and tenant-admin the Vault Agent sidecar and Kubernetes auth
+provision tenants, destroy a deleted tenant's key, enter tenant secrets or use tenant-admin's owner credentials. The
+opt-in vcpool role's decrypt-only token is made the same way (`compose/multitenant/vcpool.js` calls the same
+`ensureToken`, read-derived; vcpool was not enabled in the kind run), so connectors would stop pulling at the same point.
+Serving tenants is not affected. Options: (a) give admin, tenant-admin and vcpool the Vault Agent sidecar and Kubernetes auth
 the api already has (no core change; both read the token file at every call); (b) periodic tokens plus a renewal in
 core; (c) an operator CronJob that renews or re-runs provision daily. Recommendation: (a), the mechanism already built and
 measured for the api. Until then `operator/runbooks/vault.md` gives the manual renewal.

@@ -21,6 +21,8 @@ pump's own display and alarms while it is unavailable.
   `ns-config-tenant-admin`, key `vault-token`), created by the provision Job. Rehearsed (token lookup): each has a
   24 h TTL (`creation_ttl` 86,400 s), renewable, not periodic. Read-derived: core does not renew it and the binding
   runs the provision Job only at apply, so **24 hours after the last provision run these tokens expire**.
+  The opt-in vcpool role's decrypt-only token is created the same way (read-derived), so connectors stop
+  pulling at the same point; the re-issue below covers it too.
 - Serving tenants (reads, uploads, token and credential checks) does not call Vault (read-derived; see
   [host-and-dependency-replacement.md](host-and-dependency-replacement.md)).
 
