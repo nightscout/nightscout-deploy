@@ -13,6 +13,8 @@
 //   - environment: NS_VCPOOL_API_URL (the api Service; the tenant is chosen by Host),
 //     NS_VCPOOL_ALLOW_HOSTS, NS_VCPOOL_ALLOW_INSECURE_HTTP, MULTITENANT_VCPOOL_EGRESS_PROXY when set,
 //     NS_VAULT_ADDR; credentials from Secret ns-config-vcpool (scripts/secrets.sh with NS_VCPOOL=1);
+//   - the Vault Agent sidecar (service account ns-vcpool, Kubernetes auth role nightscout_vault_agent_vcpool
+//     with the decrypt-only policy): vcpool reads the Agent's sink, NS_VAULT_TOKEN_FILE;
 //   - provisioning: the bootstrap step mounts ns-credentials-vcpool and creates the two vcpool logins,
 //     their grants and the decrypt-only Vault token (compose/multitenant/vcpool.js);
 //   - where a claim holds the primer's roster (dynamic or existing-claim storage), a suspended
@@ -68,12 +70,15 @@
     local base = [x for x in template.containers if x.name == 'api'][0];
     local hardened = base.securityContext;
     local keep = ['ns-ca', 'tmp'];
+    local agent = raw.roleTemplate.agent;
     local spec = {
-      serviceAccountName: template.serviceAccountName,
+      // The Vault Agent sidecar for the decrypt-only token (policy nightscout_vcpool), as the api's.
+      serviceAccountName: agent.account('vcpool'),
       automountServiceAccountToken: false,
       enableServiceLinks: false,
       securityContext: template.securityContext,
       terminationGracePeriodSeconds: template.terminationGracePeriodSeconds,
+      initContainers: [agent.sidecar('vcpool')],
       containers: [{
         name: 'vcpool',
         image: base.image,
@@ -84,6 +89,7 @@
           { name: 'NS_SERVE_INTERNAL_HOST', value: '0.0.0.0' },
           { name: 'NS_SERVE_INTERNAL_PORT', value: std.toString($.port) },
           { name: 'NS_VAULT_ADDR', value: 'https://vault:8200' },
+          agent.env,
           { name: 'NS_VCPOOL_API_URL', value: 'http://api:1337' },
           { name: 'NS_VCPOOL_ALLOW_HOSTS', value: std.join(',', s.allowHosts) },
           { name: 'NS_VCPOOL_ALLOW_INSECURE_HTTP', value: if s.allowInsecureHttp then 'true' else 'false' },
@@ -95,9 +101,9 @@
         readinessProbe: { httpGet: { path: '/healthz/ready', port: 'int-role' }, periodSeconds: 2, timeoutSeconds: 3, failureThreshold: 30 },
         livenessProbe: { httpGet: { path: '/healthz/live', port: 'int-role' }, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6 },
         securityContext: hardened,
-        volumeMounts: [{ name: 'secret-vcpool', mountPath: '/run/ns-config', readOnly: true }] + [v for v in base.volumeMounts if std.member(keep, v.name)],
+        volumeMounts: [{ name: 'secret-vcpool', mountPath: '/run/ns-config', readOnly: true }, agent.mount] + [v for v in base.volumeMounts if std.member(keep, v.name)],
       }],
-      volumes: [{ name: 'secret-vcpool', secret: { secretName: 'ns-config-vcpool', defaultMode: 288 } }] + [v for v in template.volumes if std.member(keep, v.name)],
+      volumes: [{ name: 'secret-vcpool', secret: { secretName: 'ns-config-vcpool', defaultMode: 288 } }] + agent.volumes + [v for v in template.volumes if std.member(keep, v.name)],
     };
     // The entry Job reads the primer's roster (tenants.json, with each tenant's root secret) from the
     // claim the primer writes: primer-results under dynamic storage, the named primerResults claim under

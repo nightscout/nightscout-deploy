@@ -27,7 +27,7 @@ operator-supplied, verified registry references or another explicitly qualified 
 | API, realtime, evaluator, tenant-admin | api: a Deployment, RollingUpdate (Kubernetes defaults), `apiReplicas` (2–16) replicas, a PodDisruptionBudget. tenant-admin: one Deployment, Recreate, one replica. evaluator, realtime: StatefulSets (slice = pod index), each with a PodDisruptionBudget (maxUnavailable 1) per set and a default hostname topology spread per set (maxSkew 1, ScheduleAnyway, selecting component plus the slices label; an authored placement `topologySpreadConstraints` replaces it). Private HTTP between roles |
 | PostgreSQL | Explicit supplied image digest and the source connection settings; image entrypoint retained for initdb |
 | Source bootstrap | Explicit no-retry Job with a finite deadline; consumes seeded credentials, creates the logins and grants each its process's group role (the one `nightscout` schema and its NOLOGIN group roles come from core's baseline migrations), and creates the Vault tokens; each role mounts its scoped credential Secret |
-| API Vault policy | Kubernetes-auth helper imports the source-created policy and adapts the supported tokenFile; projected audience-bound token feeds the native Vault Agent sidecar |
+| Role Vault policies | Kubernetes-auth helper imports each source-created role policy (api, admin, tenant-admin, vcpool) into that role's own Kubernetes auth role; a projected audience-bound token feeds each role's native Vault Agent sidecar, and the role reads the sink (tokenFile) |
 | Admin | Core admin entrypoint with mounted credentials and its Pod IP from the downward API, behind a ClusterIP and operator-only NetworkPolicy |
 | UI and edge | Source UI preload/command and byte-identical nginx asset; ClusterIP consumer entry |
 | Tenant provisioning | An independent lab Job provisions synthetic tenants through the private admin API. |
@@ -279,15 +279,21 @@ readiness so lifecycle readiness cannot deadlock startup. Core still checks its 
 storage admission on each contract.
 
 Each role receives its private HTTP listener and peer Service addresses in the Pod environment.
-The API receives the Vault Agent token sink at `/run/ns-vault/token`. Tenant-admin and admin read
-their own scoped token files directly from projected Secrets.
+Every role that calls Vault (api, tenant-admin, admin, and vcpool when on) carries the native Vault Agent
+sidecar and reads the Agent's token sink at `/run/ns-vault/token` (`NS_VAULT_TOKEN_FILE`) at every Vault
+call. Each runs as its own service account (`ns-cohort` for the api, `ns-tenant-admin`, `ns-admin`,
+`ns-vcpool`) bound to its own Kubernetes auth role, whose policy is that role's own policy plus token
+renew and lookup (`ops/vault-kubernetes-auth.js`); the Agent renews the token and logs in again before
+the maximum TTL (`vaultAgent` inputs, 1 h and 24 h). The fixed-id tokens the provision Job creates stay in
+the role Secrets as the manual fallback (`operator/runbooks/vault.md`). Checked by `check/invariants.js`
+`vault-agent-token-source`.
 
 The deployment signing secret (decision `deployment-signing-secret`) is one Secret,
 `ns-signing-secret`, seeded once by `scripts/secrets.sh seed` and mounted read-only at
 `/run/ns-signing/signing-secret` (`NS_SIGNING_SECRET_FILE`) into exactly the roles that issue tokens:
 api, admin and tenant-admin (checked by `check/invariants.js` `signing-secret-one-object`). Vault
 holds no copy and the Agent renders only its token. Production may fill that Secret from Vault with
-an operator; there is no per-role Agent path. A fixture carries that one object: a
+an operator; no Agent renders it. A fixture carries that one object: a
 restore re-creates the seed run's Secrets, `ns-signing-secret` among them, because the restored
 PostgreSQL holds public keys derived from it and issuers refuse a key they cannot derive
 (`SIGNING_KEY_MISMATCH`).

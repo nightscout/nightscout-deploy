@@ -75,7 +75,8 @@
         { name: 'NS_REALTIME_SLICE_PEERS', value: std.manifestJsonMinified([{ url: realtimePod(i, $.ports.realtime) } for i in std.range(0, k - 1)]) },
       ] else []) + [{ name: 'NS_EVALUATOR_SLICES', value: std.toString(e) }] else [];
     local spec(role) =
-      local agent = role == 'api';
+      // api and tenant-admin call Vault: each carries the Agent sidecar and reads its sink (nightscout.libsonnet).
+      local agent = std.member(['api', 'tenant-admin'], role);
       local keep = ['secret-' + role, 'ns-ca', 'tmp'] +
                    (if agent then ['ns-vault', 'vault-token', 'vault-agent-config'] else []) +
                    (if std.member(['api', 'tenant-admin'], role) then ['ns-signing'] else []);
@@ -90,12 +91,13 @@
               { name: key + '_HOSTNAME', value: '0.0.0.0' }, { name: key + '_PORT', value: publicPorts[role] },
            ] else [])
         + (if std.member(['api', 'tenant-admin'], role) then [{ name: 'NS_VAULT_ADDR', value: 'https://vault:8200' }] else [])
-        + (if agent then [{ name: 'NS_VAULT_TOKEN_FILE', value: '/run/ns-vault/token' }] else [])
+        + (if agent then [raw.roleTemplate.agent.env] else [])
         // Deployment signing secret (decision deployment-signing-secret): the one Secret
         // ns-signing-secret, mounted into the roles that issue tokens.
         + (if std.member(['api', 'tenant-admin'], role) then [{ name: 'NS_SIGNING_SECRET_FILE', value: '/run/ns-signing/signing-secret' }] else []);
       source + {
-        initContainers: if agent then [source.initContainers[0]] else [],
+        initContainers: if agent then [raw.roleTemplate.agent.sidecar(role)] else [],
+        serviceAccountName: raw.roleTemplate.agent.account(if agent then role else 'api'),
         containers: [x + {
           env: x.env + env + targets(role) + sliceEnv(role) + [x for x in plan.env(role) if !std.member([y.name for y in (if std.objectHas(c.roleEnv, role) then c.roleEnv[role] else [])], x.name)] + lab.roleEnv(c) + (if std.objectHas(c.roleEnv, role) then c.roleEnv[role] else []),
           ports: x.ports + [{ name: 'int-role', containerPort: $.ports[role] }],
@@ -176,9 +178,10 @@
       // The device-status seal job (seal.libsonnet) is always rendered; its credentials are mounted by the provision Job.
       provision: raw.provision + { job: seal.provision(vc.provision(raw.provision.job, c)) },
       devicestatusSeal: seal.render(c, raw, meta, label),
-      // One API agent retains its existing policy/sink. Other roles use their
-      // own role-specific credential Secrets.
-      roleAuth: { serviceAccount: raw.roleTemplate.serviceAccount, agentConfig: raw.roleTemplate.agentConfig },
+      // The api's service account and every other Agent role's (admin, tenant-admin, vcpool when on),
+      // and the Agent configuration with one file per role.
+      roleAuth: { serviceAccount: raw.roleTemplate.serviceAccount, agentConfig: raw.roleTemplate.agentConfig } +
+                { ['serviceAccount-' + role]: raw.roleTemplate.roleServiceAccounts[role] for role in std.objectFields(raw.roleTemplate.roleServiceAccounts) },
       components: {
         [role]: {
           [if std.member($.ordinal, role) then 'statefulset' else 'deployment']: workload(role),

@@ -10,8 +10,11 @@ test('admin uses its mounted Secret and pod IP; standalone UI receives private r
   assert(owner.volumes.some(v => v.name === 'secret-tenant-admin' && v.secret.secretName === 'ns-config-tenant-admin'));
   assert(owner.containers[0].volumeMounts.some(m => m.name === 'secret-tenant-admin' && m.mountPath === '/run/ns-config' && m.readOnly));
   const admin = rendered.admin.deployment.spec.template.spec;
-  assert.equal(admin.initContainers.length, 0);
+  // One init container: the Vault Agent sidecar for provisioning's token, read from its sink.
+  assert.deepEqual(admin.initContainers.map(c => [c.name, c.restartPolicy, c.args.at(-1)]), [['vault-agent', 'Always', '-config=/vault/config/admin.hcl']]);
+  assert.equal(admin.serviceAccountName, 'ns-admin');
   const app = admin.containers[0];
+  assert.equal(app.env.find(row => row.name === 'NS_VAULT_TOKEN_FILE').value, '/run/ns-vault/token');
   assert.equal(app.env.find(row => row.name === 'ADMIN_HOSTNAME').valueFrom.fieldRef.fieldPath, 'status.podIP');
   assert(app.volumeMounts.some(m => m.name === 'secret-admin' && m.mountPath === '/run/ns-config' && m.readOnly));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-install-ui-'));

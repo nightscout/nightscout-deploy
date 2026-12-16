@@ -5,7 +5,8 @@
 //
 //   api (Deployment)               apiReplicas (two or more), RollingUpdate, a PodDisruptionBudget;
 //                                  each api Pod carries the Vault Agent as a native sidecar
-//   tenant-admin (Deployment)      one replica, Recreate
+//   tenant-admin (Deployment)      one replica, Recreate; carries its own Vault Agent sidecar, as do
+//                                  admin and vcpool (one Kubernetes auth role per role)
 //   evaluator, realtime (StatefulSets) slice = Pod ordinal, K from `slices`
 //                                  (components.libsonnet); evaluator K>1 uses the Compose roster
 //   admin (Deployment)             the ownership-operations plane on its own Pod address and port;
@@ -293,10 +294,21 @@
       ],
     },
 
-    local agentHcl = |||
+    // The Vault Agent: one native sidecar per Pod of every role that calls Vault (api, tenant-admin,
+    // admin, vcpool), each with its own service account and Kubernetes auth role, so each token keeps
+    // its role's policy (ops/vault-kubernetes-auth.js). The Agent logs in, renews and logs in again
+    // before the maximum TTL; the role reads the sink at every Vault call (core
+    // lib/secrets/vault-token-source.js, NS_VAULT_TOKEN_FILE). The api keeps its existing names.
+    local agentRole(role) = if role == 'api' then 'nightscout_vault_agent' else 'nightscout_vault_agent_' + std.strReplace(role, '-', '_'),
+    local agentFile(role) = if role == 'api' then 'agent.hcl' else role + '.hcl',
+    local agentAccount(role) = if role == 'api' then c.vaultAgent.serviceAccount else 'ns-' + role,
+    // The policy bootstrap writes for each role's token (compose/multitenant registry-bootstrap.js and vcpool.js
+    // policy(name)); the role's Agent gets the same policy plus its token self-management.
+    local agentPolicy = { admin: 'nightscout_provisioner', 'tenant-admin': 'nightscout_owner-credentials', vcpool: 'nightscout_vcpool' },
+    local agentHcl(role) = |||
       # Vault Agent for the Kubernetes binding. Paths only; no credential values.
-      # Kubernetes auth (decision vault-agent-sidecar); one role for the deployment
-      # (decision vault-one-approle-per-deployment applies to the login identity).
+      # Kubernetes auth (decision vault-agent-sidecar); one Kubernetes auth role per Vault-calling
+      # process role (%(role)s).
       pid_file = "/tmp/vault-agent.pid"
       disable_mlock = true
       exit_after_auth = false
@@ -321,7 +333,43 @@
           }
         }
       }
-    ||| % { role: 'nightscout_vault_agent' },
+    ||| % { role: agentRole(role) },
+    // Native sidecar (restartPolicy Always): starts before the role and the startup probe holds the
+    // role until the sink has a token (Compose: depends_on healthy).
+    local agentSidecar(role) = {
+      name: 'vault-agent',
+      image: c.images.vault,
+      restartPolicy: 'Always',
+      args: ['vault', 'agent', '-config=/vault/config/' + agentFile(role)],
+      env: [
+        { name: 'VAULT_ADDR', value: 'https://vault:8200' },
+        { name: 'VAULT_CACERT', value: '/run/ns-ca/ca.crt' },
+        { name: 'SKIP_SETCAP', value: '1' },
+      ],
+      startupProbe: { exec: { command: ['test', '-s', '/run/ns-vault/token'] }, periodSeconds: 2, failureThreshold: 45 },
+      securityContext: hardened,
+      volumeMounts: [
+        { name: 'vault-agent-config', mountPath: '/vault/config', readOnly: true },
+        { name: 'ns-vault', mountPath: '/run/ns-vault' },
+        { name: 'vault-token', mountPath: '/var/run/secrets/vault', readOnly: true },
+        caMount,
+        tmpMount,
+      ],
+    },
+    // The sink (memory), the projected service-account token of the Vault audience, the Agent configuration.
+    local agentVolumes = [
+      { name: 'ns-vault', emptyDir: { medium: 'Memory', sizeLimit: '1Mi' } },
+      {
+        name: 'vault-token',
+        projected: { defaultMode: 256, sources: [{ serviceAccountToken: { audience: c.vaultAgent.audience, expirationSeconds: 3600, path: 'token' } }] },
+      },
+      { name: 'vault-agent-config', configMap: { name: 'vault-agent-config' } },
+    ],
+    local agentMount = { name: 'ns-vault', mountPath: '/run/ns-vault', readOnly: true },
+    local agentEnv = { name: 'NS_VAULT_TOKEN_FILE', value: '/run/ns-vault/token' },
+    local vcpoolOn = (import 'vcpool.libsonnet').enabled(c),
+    // The roles other than api that hold a Vault token, each bound to its own service account.
+    local agentRoles = ['admin', 'tenant-admin'] + (if vcpoolOn then ['vcpool'] else []),
 
     local vaultHcl = |||
       disable_mlock = true
@@ -525,7 +573,12 @@
     // role from it. Not rendered itself.
     roleTemplate:: {
       serviceAccount: { apiVersion: 'v1', kind: 'ServiceAccount', metadata: meta(c.vaultAgent.serviceAccount, 'api'), automountServiceAccountToken: false },
-      agentConfig: { apiVersion: 'v1', kind: 'ConfigMap', metadata: meta('vault-agent-config', 'api'), data: { 'agent.hcl': agentHcl } },
+      // admin, tenant-admin and (when on) vcpool: one service account each, the identity of its Kubernetes auth role.
+      roleServiceAccounts: { [role]: { apiVersion: 'v1', kind: 'ServiceAccount', metadata: meta(agentAccount(role), role), automountServiceAccountToken: false } for role in agentRoles },
+      agentConfig: { apiVersion: 'v1', kind: 'ConfigMap', metadata: meta('vault-agent-config', 'api'),
+                     data: { [agentFile(role)]: agentHcl(role) for role in ['api'] + agentRoles } },
+      // The Agent pieces a role's Pod adds (components.libsonnet tenant-admin, vcpool.libsonnet).
+      agent:: { sidecar(role): agentSidecar(role), account(role): agentAccount(role), volumes: agentVolumes, mount: agentMount, env: agentEnv },
       spec: {
       serviceAccountName: c.vaultAgent.serviceAccount,
       automountServiceAccountToken: false,
@@ -534,30 +587,7 @@
       enableServiceLinks: false,
       securityContext: podSecurity,
       terminationGracePeriodSeconds: c.terminationGraceSeconds,
-      initContainers: [
-        // Native sidecar (restartPolicy Always): starts before the roles and the startup
-        // probe holds them until the sink has a token (Compose: depends_on healthy).
-        {
-          name: 'vault-agent',
-          image: c.images.vault,
-          restartPolicy: 'Always',
-          args: ['vault', 'agent', '-config=/vault/config/agent.hcl'],
-          env: [
-            { name: 'VAULT_ADDR', value: 'https://vault:8200' },
-            { name: 'VAULT_CACERT', value: '/run/ns-ca/ca.crt' },
-            { name: 'SKIP_SETCAP', value: '1' },
-          ],
-          startupProbe: { exec: { command: ['test', '-s', '/run/ns-vault/token'] }, periodSeconds: 2, failureThreshold: 45 },
-          securityContext: hardened,
-          volumeMounts: [
-            { name: 'vault-agent-config', mountPath: '/vault/config', readOnly: true },
-            { name: 'ns-vault', mountPath: '/run/ns-vault' },
-            { name: 'vault-token', mountPath: '/var/run/secrets/vault', readOnly: true },
-            caMount,
-            tmpMount,
-          ],
-        },
-      ],
+      initContainers: [agentSidecar('api')],
       containers: [
         roleContainer('api', [{ name: 'http-api', containerPort: 1337 }]),
         roleContainer('realtime', [{ name: 'http-realtime', containerPort: 1339 }]),
@@ -566,18 +596,7 @@
         // NetworkPolicy admits nothing to it.
         roleContainer('tenant-admin', [{ name: 'int-owner', containerPort: 1341 }]),
       ],
-      volumes: [configVolumes(r)[0] for r in roleNames] + [
-        // serve.internal sockets: pod-private, never shared with another Pod.
-        { name: 'ns-vault', emptyDir: { medium: 'Memory', sizeLimit: '1Mi' } },
-        {
-          name: 'vault-token',
-          projected: { defaultMode: 256, sources: [{ serviceAccountToken: { audience: c.vaultAgent.audience, expirationSeconds: 3600, path: 'token' } }] },
-        },
-        { name: 'vault-agent-config', configMap: { name: 'vault-agent-config' } },
-        signing,
-        ca,
-        tmp,
-      ],
+      volumes: [configVolumes(r)[0] for r in roleNames] + agentVolumes + [signing, ca, tmp],
     },
     },
 
@@ -596,10 +615,12 @@
           template: {
             metadata: { labels: labels('admin') },
             spec: {
+              // The Vault Agent sidecar for provisioning's token (policy nightscout_provisioner).
+              serviceAccountName: agentAccount('admin'),
               automountServiceAccountToken: false,
               enableServiceLinks: false,
               securityContext: podSecurity,
-              initContainers: [],
+              initContainers: [agentSidecar('admin')],
               containers: [{
                 name: 'admin',
                 image: c.images.app,
@@ -611,6 +632,7 @@
                 env: [
                   { name: 'NODE_EXTRA_CA_CERTS', value: '/run/ns-ca/ca.crt' },
                   { name: 'NS_VAULT_ADDR', value: 'https://vault:8200' },
+                  agentEnv,
                   // The deployment signing secret Secret (decision deployment-signing-secret).
                   { name: 'NS_SIGNING_SECRET_FILE', value: '/run/ns-signing/signing-secret' },
                   { name: 'ADMIN_HOSTNAME', valueFrom: { fieldRef: { fieldPath: 'status.podIP' } } },
@@ -631,11 +653,11 @@
                 ],
                 readinessProbe: { httpGet: { path: '/v1/openapi.json', port: 'int-admin' }, periodSeconds: 2, timeoutSeconds: 3, failureThreshold: 30 },
                 securityContext: hardened,
-                volumeMounts: [secretMount('admin'), signingMount, caMount, tmpMount,
+                volumeMounts: [secretMount('admin'), agentMount, signingMount, caMount, tmpMount,
                                { name: 'migration-out', mountPath: '/run/ns-migration-out' },
                                { name: 'migration-cohort', mountPath: '/run/ns-migration-cohort', readOnly: true }],
               }],
-              volumes: [configVolumes('admin')[0], signing, ca, tmp,
+              volumes: [configVolumes('admin')[0]] + agentVolumes + [signing, ca, tmp,
                         { name: 'migration-out', emptyDir: { sizeLimit: '1Gi' } },
                         { name: 'migration-cohort', secret: { secretName: 'ns-migration-cohort', defaultMode: 288, optional: true } }],
             },
@@ -859,6 +881,8 @@
                   { name: 'NS_VAULT_K8S_AUTH', value: '1' },
                   { name: 'NS_VAULT_K8S_NAMESPACE', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } },
                   { name: 'NS_VAULT_K8S_SERVICE_ACCOUNT', value: c.vaultAgent.serviceAccount },
+                  // The other Agent roles, role:serviceAccount:policy: each Kubernetes auth role carries that role's own policy.
+                  { name: 'NS_VAULT_K8S_ROLES', value: std.join(',', [role + ':' + agentAccount(role) + ':' + agentPolicy[role] for role in agentRoles]) },
                   { name: 'NS_VAULT_K8S_AUDIENCE', value: c.vaultAgent.audience },
                   { name: 'NS_VAULT_AGENT_TOKEN_TTL', value: c.vaultAgent.tokenTtl },
                   { name: 'NS_VAULT_AGENT_TOKEN_MAX_TTL', value: c.vaultAgent.tokenMaxTtl },

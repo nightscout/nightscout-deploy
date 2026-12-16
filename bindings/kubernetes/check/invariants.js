@@ -176,7 +176,33 @@ function checks (all, inventory, composeDir, envMain) {
     }
     if (JSON.stringify([...mounted].sort()) !== JSON.stringify(ISSUERS)) fail('the signing Secret must be mounted by exactly ' + ISSUERS.join(', ') + '; found ' + (mounted.sort().join(', ') || 'none'));
     const agent = all.find(m => m.kind === 'ConfigMap' && m.metadata.name === 'vault-agent-config');
-    if (agent && /\btemplate\s*\{|_kv\//.test(agent.data?.['agent.hcl'] || '')) fail('the Vault Agent must render only its token; the signing secret is not in Vault');
+    for (const text of Object.values(agent?.data || {})) if (/\btemplate\s*\{|_kv\//.test(text)) fail('the Vault Agent must render only its token; the signing secret is not in Vault');
+  });
+
+  // Every long-running process that calls Vault reads a token its own Vault Agent renews (lane VAULT-SIDECAR, 2026-12-16): a
+  // role token that only the provision Job creates expires 24 h later and nothing renews it. Each such Pod carries the native
+  // vault-agent sidecar with its own Agent file and its own service account (its Kubernetes auth role, so its own policy),
+  // and the role container reads the sink at /run/ns-vault/token.
+  run('vault-agent-token-source', fail => {
+    const config = all.find(m => m.kind === 'ConfigMap' && m.metadata.name === 'vault-agent-config');
+    const accounts = new Map();
+    for (const w of workloads.filter(w => !['Job', 'CronJob'].includes(w.kind))) {
+      const spec = podSpec(w);
+      for (const c of spec.containers || []) {
+        if (!(c.env || []).some(e => e.name === 'NS_VAULT_ADDR')) continue;
+        if ((c.env || []).find(e => e.name === 'NS_VAULT_TOKEN_FILE')?.value !== '/run/ns-vault/token') fail(id(w) + ' container ' + c.name + ' calls Vault without reading the Agent sink (NS_VAULT_TOKEN_FILE)');
+        const sink = (spec.volumes || []).find(v => v.name === 'ns-vault');
+        if (!sink?.emptyDir || !(c.volumeMounts || []).some(m => m.name === 'ns-vault' && m.mountPath === '/run/ns-vault' && m.readOnly === true)) fail(id(w) + ' container ' + c.name + ' must mount the Agent sink read-only at /run/ns-vault');
+        const agent = (spec.initContainers || []).find(x => x.name === 'vault-agent');
+        const file = /^-config=\/vault\/config\/([a-z-]+\.hcl)$/.exec(agent?.args?.at(-1) || '')?.[1];
+        if (!agent || agent.restartPolicy !== 'Always' || !file || !config?.data?.[file]) { fail(id(w) + ' needs the native vault-agent sidecar with its own file in vault-agent-config'); continue; }
+        if (!spec.serviceAccountName) { fail(id(w) + ' needs its own service account for its Kubernetes auth role'); continue; }
+        const role = /role = "([a-z_]+)"/.exec(config.data[file])?.[1], prior = accounts.get(spec.serviceAccountName);
+        if (prior && prior !== role) fail('service account ' + spec.serviceAccountName + ' logs in as two Vault roles (' + prior + ', ' + role + ')');
+        accounts.set(spec.serviceAccountName, role);
+      }
+    }
+    for (const [account, role] of accounts) for (const [other, again] of accounts) if (account !== other && role === again) fail('Vault role ' + role + ' is shared by ' + account + ' and ' + other);
   });
 
   run('writer-driven-input', fail => {

@@ -14,19 +14,24 @@ function state () {
   put('bootstrap/vault-init.json', { root_token: 'synthetic-root-token' });
   return dir;
 }
-function fakeVault ({ missingPolicy = false, apiPolicy = 'path "nightscout_transit/decrypt/tenant-data-*" { capabilities = ["update"] }' } = {}) {
+const PROVISIONER = 'path "nightscout_transit/keys/tenant-data-*" { capabilities = ["create","read","update","delete"] }';
+function fakeVault ({ missingPolicy = false, missing = [], apiPolicy = 'path "nightscout_transit/decrypt/tenant-data-*" { capabilities = ["update"] }' } = {}) {
   const calls = [];
+  const policies = { nightscout_api: apiPolicy, nightscout_provisioner: PROVISIONER,
+    'nightscout_owner-credentials': 'path "nightscout_transit/decrypt/tenant-data-*" { capabilities = ["update"] }\n# owner' };
   globalThis.fetch = async (url, init) => {
     const resource = new URL(url).pathname.replace(/^\/v1\//, '');
     calls.push({ resource, method: init.method, body: init.body ? JSON.parse(init.body) : undefined });
-    if (resource === 'sys/policies/acl/nightscout_api' && init.method === 'GET') {
-      if (missingPolicy) return new Response('{}', { status: 404 });
-      return new Response(JSON.stringify({ data: { policy: apiPolicy } }), { status: 200 });
+    const name = resource.replace('sys/policies/acl/', '');
+    if (resource.startsWith('sys/policies/acl/') && init.method === 'GET') {
+      if ((missingPolicy && name === 'nightscout_api') || missing.includes(name) || !policies[name]) return new Response('{}', { status: 404 });
+      return new Response(JSON.stringify({ data: { policy: policies[name] } }), { status: 200 });
     }
     return new Response(null, { status: 204 });
   };
   return calls;
 }
+const ROLES = 'admin:ns-admin:nightscout_provisioner,tenant-admin:ns-tenant-admin:nightscout_owner-credentials';
 const options = output => input({ NS_VAULT_K8S_AUTH: '1', NS_BOOTSTRAP_OUTPUT: output, NS_VAULT_K8S_NAMESPACE: 'nightscout-preview',
   NS_VAULT_K8S_SERVICE_ACCOUNT: 'ns-cohort', NS_VAULT_K8S_AUDIENCE: 'vault', VAULT_ADDR: 'https://vault:8200' });
 
@@ -88,7 +93,51 @@ test('a missing api policy refuses before any auth change', async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('admin and tenant-admin each get their own Kubernetes auth role, bound to their own service account, with their own policy', async () => {
+  const dir = state(), calls = fakeVault();
+  const opts = input({ NS_VAULT_K8S_AUTH: '1', NS_BOOTSTRAP_OUTPUT: dir, NS_VAULT_K8S_NAMESPACE: 'nightscout-preview', NS_VAULT_K8S_SERVICE_ACCOUNT: 'ns-cohort',
+    NS_VAULT_K8S_ROLES: ROLES, VAULT_ADDR: 'https://vault:8200' });
+  const result = await provision(opts);
+  assert.deepStrictEqual(result.roles, ['nightscout_vault_agent_admin', 'nightscout_vault_agent_tenant_admin']);
+  for (const [role, account, rule] of [['nightscout_vault_agent_admin', 'ns-admin', /keys\/tenant-data-\*/], ['nightscout_vault_agent_tenant_admin', 'ns-tenant-admin', /# owner/]]) {
+    const body = calls.find(c => c.resource === 'auth/kubernetes/role/' + role).body;
+    assert.deepStrictEqual([body.bound_service_account_names, body.bound_service_account_namespaces, body.token_policies, body.token_ttl, body.token_max_ttl],
+      [[account], ['nightscout-preview'], [role], '1h', '24h']);
+    const policy = calls.find(c => c.resource === 'sys/policies/acl/' + role && c.method === 'PUT').body.policy;
+    assert.match(policy, rule); assert.match(policy, /renew-self/); assert.match(policy, /lookup-self/);
+  }
+  // The api role keeps its policy: no key management reaches it.
+  assert.doesNotMatch(calls.find(c => c.resource === 'sys/policies/acl/nightscout_vault_agent' && c.method === 'PUT').body.policy, /keys\//);
+  assert.match(fs.readFileSync(path.join(dir, 'vault-agent/complete.json'), 'utf8'), /"roles": "admin:ns-admin:nightscout_provisioner,tenant-admin/);
+  assert.deepStrictEqual(await provision(opts), { state: 'existing-vault-agent-provisioned' });
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a deployment provisioned with the api agent only binds the new roles at its next provision run', async () => {
+  const dir = state();
+  fakeVault();
+  await provision(options(dir));
+  const calls = fakeVault();
+  const opts = input({ NS_VAULT_K8S_AUTH: '1', NS_BOOTSTRAP_OUTPUT: dir, NS_VAULT_K8S_NAMESPACE: 'nightscout-preview', NS_VAULT_K8S_SERVICE_ACCOUNT: 'ns-cohort',
+    NS_VAULT_K8S_ROLES: ROLES, VAULT_ADDR: 'https://vault:8200' });
+  assert.strictEqual((await provision(opts)).state, 'vault-agent-rebound');
+  assert.ok(calls.some(c => c.resource === 'auth/kubernetes/role/nightscout_vault_agent_admin'));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a missing role policy refuses before any policy, auth or role write', async () => {
+  const dir = state(), calls = fakeVault({ missing: ['nightscout_owner-credentials'] });
+  const opts = input({ NS_VAULT_K8S_AUTH: '1', NS_BOOTSTRAP_OUTPUT: dir, NS_VAULT_K8S_NAMESPACE: 'nightscout-preview', NS_VAULT_K8S_SERVICE_ACCOUNT: 'ns-cohort',
+    NS_VAULT_K8S_ROLES: ROLES, VAULT_ADDR: 'https://vault:8200' });
+  await assert.rejects(provision(opts), { code: 'VAULT_K8S_AUTH_VAULT_REFUSED' });
+  assert.deepStrictEqual(calls.filter(c => c.method !== 'GET'), []);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('input refuses plain http and a bad service-account name', () => {
+  for (const roles of ['admin:ns-admin', 'api:ns-cohort:nightscout_api', 'admin:ns-admin:nightscout_provisioner,admin:ns-x:nightscout_provisioner', 'admin:Bad_Name:nightscout_provisioner', 'admin:ns-admin:other']) {
+    assert.throws(() => input({ NS_VAULT_K8S_AUTH: '1', NS_BOOTSTRAP_OUTPUT: '/state', NS_VAULT_K8S_NAMESPACE: 'n', NS_VAULT_K8S_SERVICE_ACCOUNT: 's', NS_VAULT_K8S_ROLES: roles }), { code: 'VAULT_K8S_BINDING_INVALID' }, roles);
+  }
   assert.throws(() => input({ NS_VAULT_K8S_AUTH: '1', NS_BOOTSTRAP_OUTPUT: '/state', NS_VAULT_K8S_NAMESPACE: 'n', NS_VAULT_K8S_SERVICE_ACCOUNT: 's', VAULT_ADDR: 'http://vault:8200' }), { code: 'BOOTSTRAP_VAULT_HTTPS_REQUIRED' });
   assert.throws(() => input({ NS_VAULT_K8S_AUTH: '1', NS_BOOTSTRAP_OUTPUT: '/state', NS_VAULT_K8S_NAMESPACE: 'n', NS_VAULT_K8S_SERVICE_ACCOUNT: 'Bad_Name' }), { code: 'VAULT_K8S_BINDING_INVALID' });
 });

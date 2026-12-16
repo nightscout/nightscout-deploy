@@ -50,6 +50,14 @@ test('on: one StatefulSet replica, its listener, the connector-entry Job and eve
   assert.equal(env.NS_METRICS, undefined);
   assert.deepEqual(c.ports, [{ name: 'int-role', containerPort: 19005 }]);
   assert.equal(sts.spec.template.spec.volumes.find(x => x.name === 'secret-vcpool').secret.secretName, 'ns-config-vcpool');
+  // Its decrypt-only token comes from its own Vault Agent (own service account and Kubernetes auth role), read from the sink.
+  assert.equal(env.NS_VAULT_TOKEN_FILE, '/run/ns-vault/token');
+  assert.equal(sts.spec.template.spec.serviceAccountName, 'ns-vcpool');
+  assert.deepEqual(sts.spec.template.spec.initContainers.map(x => [x.name, x.restartPolicy, x.args.at(-1)]), [['vault-agent', 'Always', '-config=/vault/config/vcpool.hcl']]);
+  assert.match(find(v, 'ConfigMap', 'vault-agent-config').data['vcpool.hcl'], /role = "nightscout_vault_agent_vcpool"/);
+  assert.equal(find(v, 'ServiceAccount', 'ns-vcpool').automountServiceAccountToken, false);
+  assert.equal(find(v, 'Job', 'provision').spec.template.spec.containers[0].env.find(e => e.name === 'NS_VAULT_K8S_ROLES').value,
+    'admin:ns-admin:nightscout_provisioner,tenant-admin:ns-tenant-admin:nightscout_owner-credentials,vcpool:ns-vcpool:nightscout_vcpool');
   assert.ok(c.resources.requests, 'requests accounted');
   assert.equal(find(v, 'Service', 'vcpool-internal').spec.ports[0].port, 19005);
   assert.deepEqual(from(v, 'vcpool-internal'), ['operator']);
