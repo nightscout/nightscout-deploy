@@ -58,16 +58,69 @@ A drill that cannot fail proves nothing, so each has a way to break the thing it
 | a backup is restored only when intact | `--control tampered-archive` | `RESTORE_ARCHIVE_DIGEST_MISMATCH`, nothing created |
 | data is never started without its keys | `--control keys-omitted` | `BOOTSTRAP_VAULT_STATE_CHANGED`, no role starts |
 | the census sees a change | built in: census after one new write | differs from the backup census |
+| the Kubernetes restore returns the backed-up state | run the census of `k8s-backup-restore.sh` again after one new write (done once by hand, 2026-12-15) | 26 of 73 census lines differ |
 | the recovery step is what brings service back | `NS_DRILL_SKIP_RECOVERY=1 drill-dependency-restart.sh <mode>` | the final admitted/restore steps |
 | the resume is what reopens the tenant | `NS_DRILL_SKIP_RESUME=1 drill-restore-resume.sh <mode>` | the window, admission and state steps after the resume |
 | the roles' own recovery is what brings service back after PostgreSQL | `drill-dependency-restart.sh postgres-restart` on an image built from a core without in-place recovery | `api-health-check-passes` is not the measure there (it passes while tenants are refused); `a-admitted` and the steps after it go red |
 | a partial bootstrap is not adopted | built in: start marker set aside | `BOOTSTRAP_OBJECTS_ALREADY_EXIST` |
 | the tooling touches only a drill project | `node --test operator/drills/guards.test.js`; remove a guard in a copy and point `NS_DRILL_GUARD_DIR` at it | the matching guard test |
 
+## Kubernetes cold backup and restore
+
+`k8s-backup-restore.sh` runs the whole-deployment recovery of the Kubernetes binding end to end on one running
+deployment: it stops the writers, takes a census (row count of every table in schema `nightscout` and registry rows
+by state) and disk figures, stops the stores, backs up with `bindings/kubernetes/scripts/cold-backup.js`, deletes the
+namespace, restores it, applies the binding again (without the primer), waits for the provision Job and every role,
+reads the whole of PGDATA once, takes the census again and compares. Every step is timed (`timings.json`). It
+destroys the deployment's namespace after the backup succeeds, so it asks for `--accept-loss-since-backup`.
+
+```bash
+NS_KUBE_CONTEXT=<ctx> operator/drills/k8s-backup-restore.sh <binding-inputs.json> <new-absolute-work-directory> \
+  <snapshot-class> --accept-loss-since-backup
+```
+
+The inputs are the deployment's own (`storage: {mode: 'existing-claim', claims: {postgres, vault, provisionState}}`).
+The work directory holds the backup, which is as sensitive as the deployment. Tell the deployment's users first.
+
+**Rehearsed on kind, 2026-12-15** (two nodes; CSI hostpath driver with snapshots; core `79a96ca3a`, app image
+`rq9-app-79a96ca3a-d6428e4`; 500 synthetic tenants (one deleted, one more provisioned, one signing rotation) and
+1,200 synthetic entries over 100 tenants; database 27.3 MB, PGDATA 85 MB). Measured, n = 1; kind shares the
+workstation's CPU and disk, so the times say the procedure works, not how long a provider takes:
+
+| step | seconds |
+|---|---|
+| stop writers, census, stop stores | 32.5 |
+| backup (three snapshots, Secrets, manifest) | 18.1 |
+| delete the namespace | 12.6 |
+| restore (Secrets, contents, claims bound) | 4.6 |
+| apply to provision complete (unseal, migrate check, auth rebind: `existing-demo-unsealed`) | 18.4 |
+| provision complete to every role ready | 9.3 |
+| **restore start to every role ready** | **32.4** |
+| first read of PGDATA (85.9 MB) | 0.2 |
+
+The census was identical (73 entries). After the restore: 100 of 100 tenants read their 12 restored entries
+through the edge (200); 20 of 20 tokens used on another tenant's host were refused (401); the tenant deleted before
+the backup stayed removed (404; registry `removed`); a new tenant was provisioned (201), so the restored Vault and the
+admin token from the restored Secrets worked. Red control: after that provisioning a census differs from the backup's
+in 26 of its 73 lines (`access_keys`, `tenant_registry` and others). The first two attempts stopped before any backup with
+nothing deleted: a controller's `status.replicas` lagged its Pods (`BACKUP_REQUIRES_STOPPED_DEPLOYMENT`), now waited
+for.
+
+The earlier provider rehearsal of `cold-backup.js` (prepaid DigitalOcean cluster, 200 tenants, core `0aac025d4`,
+2026-12-02; local `HANDOFF-K8S-COLD-BACKUP-20261202.md`) took 8.1 s to snapshot, 20.0 s to restore the claims and
+138.5 s from restore to every role ready, with hand-driven gaps.
+
+**On a provider (proposal, not run).** The same script against the paid 3k shape (DigitalOcean, `do-block-storage`
+snapshots) on a fresh restore of the 3k fixture measures what an operator needs and kind cannot show: snapshot time
+at about 15 GiB of database, the restored volume's first-read time (a volume made from a snapshot loads lazily), the
+restore-to-ready time at 3k, and the PGDATA and WAL samples that C5(6) asks the restore drill to record. Its cost
+estimate is in `docs/operator-readiness.md`.
+
 ## Files
 
 `stack.sh` (Compose wrapper), `lib.sh` (helpers), `precheck.sh`, `census.sh`, `backup.sh`,
-`restore-deployment.sh`, `recover-from-backup.sh` (the operator tools the runbooks name),
+`restore-deployment.sh`, `recover-from-backup.sh` (the operator tools the runbooks name), `k8s-backup-restore.sh`
+(the Kubernetes whole-deployment drill),
 `container/drill.cjs` and `container/ownership.cjs` (drivers mounted read-only into the binding's
 private operator and lab-client services; they call the shipping `restore.js`, `demo.js` and
 `prime.js` unchanged and add only phase holds), `guards.test.js`, `run-all.sh`.

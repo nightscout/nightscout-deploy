@@ -22,3 +22,27 @@ this lane or quoted from a run's record) or **read-derived** (from reading sourc
 ## State after this lane
 
 Filled in by the commits that close each row; see the sections below.
+
+## Proposed provider backup and restore drill (needs the maintainer's approval)
+
+**What.** `operator/drills/k8s-backup-restore.sh` against the paid 3k shape on DigitalOcean (snapshot class
+`do-block-storage`), on core `79a96ca3a` and app image `rq9-app-79a96ca3a-d6428e4`, after a fresh restore of the 3k
+fixture (no capacity load). One run. It measures what kind cannot: snapshot time at about 15 GiB of database (the
+2026-12-14 run restored 39,896,096 documents), the first read of a volume made from a snapshot (provider volumes load
+lazily), restore-to-ready at 3k, and the PGDATA and WAL samples C5(6) asks the restore drill to record.
+
+**Shape and cost estimate.** The requalification case's shape: 4 app nodes and 1 PostgreSQL node, `g-8vcpu-32gb`,
+$0.375 an hour each, so $1.875 an hour (read from `tools/mt-bench/kubernetes/rehearsal-cases/requal-cut-c-20261209.json`
+`launch`). Duration, read-derived from the 2026-12-14 run and the kind rehearsal: node pools about 10 min, stores and
+provision about 5 min, fixture restore about 53 min (3,177 s measured on 2026-12-14), roles ready about 5 min, the
+drill about 30 min (stop and census 2, snapshots 5 to 15, namespace delete 2, claims from snapshots up to 5, provision
+and roles 5, first read of about 20 GiB at the 2026-12-02 rate of about 119 MB/s, 3), close about 10 min: about 2 hours.
+**Estimate $3.75 to $5.60** (2 to 3 hours of nodes); volumes and snapshots of this size for a few hours add cents. For
+comparison the two paid 3k runs on this line closed at upper estimates of $5.42 and $5.55. Proposed ceiling $10,
+stopping to report at $8.
+
+**Prerequisites.** The harness restores the fixture into a namespace whose binding inputs use `existing-claim`
+storage (as its fixture path does) and hands the drill those inputs; the drill runs from the workstation with
+`NS_KUBE_CONTEXT` set to the paid cluster. The capture `rqc3k-ladder-a1` was due to retire at 2026-12-15 21:50:38Z,
+so a fresh fixture restore is assumed. The backup's provider snapshots are deleted at the end
+(`cold-backup.js` "Retiring a backup") and the cleanup census checks none remain.

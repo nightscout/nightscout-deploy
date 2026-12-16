@@ -123,5 +123,12 @@ the census matches after a correct restore and differs after one new write.
 Not covered: an online backup, point-in-time recovery, a logical dump, and restoring into a different
 state path. A backup older than the role tokens' 24-hour lifetime: the bootstrap that `roles-up` runs
 first recreates a role token that no longer exists, with the same id (`registry-bootstrap.js`
-`ensureToken`; read-derived, not rehearsed on Compose).
+`ensureToken`; read-derived, not rehearsed on Compose; the Kubernetes provision Job does the same, rehearsed in
+[vault.md](vault.md)).
 
+## E. Kubernetes
+
+The Kubernetes binding's cold backup is `bindings/kubernetes/scripts/cold-backup.js` (three claims and the
+deployment Secrets as one unit). The drill that runs it end to end, with a census before and after, is
+`../drills/k8s-backup-restore.sh`; its procedure, its kind rehearsal and the proposed provider run are in
+[../drills/README.md](../drills/README.md#kubernetes-cold-backup-and-restore).

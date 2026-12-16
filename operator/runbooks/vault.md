@@ -98,7 +98,9 @@ policy on deleted tenants.
 Vault and PostgreSQL are restored together or not at all: the database names keys only Vault holds, and the Vault
 claim must match `provision-state` (which holds the unseal key and root token). The cold backup takes the three
 claims and the deployment Secrets as one unit: `bindings/kubernetes/scripts/cold-backup.js`, procedure in
-[the binding README](../../bindings/kubernetes/README.md#cold-whole-deployment-backup-and-restore). After the restore, the provision Job unseals Vault,
+[backup-and-restore.md](backup-and-restore.md#e-kubernetes). Rehearsed on kind with
+`../drills/k8s-backup-restore.sh` (2026-12-15): Vault came back unsealed with the restored claims, and the
+admin token from the restored Secrets provisioned a new tenant. After the restore, the provision Job unseals Vault,
 re-derives `ns-vault-unseal`, migrates and rebinds Kubernetes auth to the new namespace; then re-issue the admin and
 tenant-admin tokens if the backup is more than 24 hours old (the same provision run does it).
 

@@ -40,6 +40,7 @@ The operator uses its own private pool of one connection. The procedures below w
 | situation | runbook |
 |---|---|
 | a planned realtime rolling restart (expected length, what followers see) | [realtime-rolling-restart.md](realtime-rolling-restart.md) |
+| whole-deployment cold backup and restore (the three claims and the deployment Secrets) | [backup-and-restore.md](backup-and-restore.md#e-kubernetes), drill `../drills/k8s-backup-restore.sh` |
 | Vault: unseal, the admin and tenant-admin tokens (they expire after 24 h), rotation, key destruction on deletion, restore with PostgreSQL | [vault.md](vault.md) |
 
 ## Historical rehearsal on the pinned revision
