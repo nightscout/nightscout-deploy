@@ -26,7 +26,7 @@ this lane or quoted from a run's record) or **read-derived** (from reading sourc
 | Metrics and alerts | thresholds carry C5's numbers (120 s; T1 2 s p95; C5(3) heap and PostgreSQL CPU; C5(6) 70 %); the rest are labelled starting points; every `nightscout_*`/`nodejs_*` name checked against core `79a96ca3a` (25 names, 0 failures; red control: two renamed metrics fail). Open: no core metric for realtime priming or the whole upload-to-frame stage (needs core) | promtool tests and name check measured; thresholds' fitness read-derived | `observability/` |
 | Provisioning throughput | 500 tenants in 7.6 s in the primer (about 3,900 a minute; the Job took 11.9 s from start to complete, about 2,500 a minute); 4 bulk calls of 100 in flight, kind on the workstation, n = 1. A provider figure comes from the operator | measured (kind) | below |
 | Connector share | an operator figure; recorded as an assumption | assumption | below |
-| Provider backup and restore drill | script `operator/drills/k8s-backup-restore.sh`, rehearsed once on kind on the candidate; the provider run is a proposal | kind measured; provider not run | `operator/drills/README.md`, proposal below |
+| Provider backup and restore drill | script `operator/drills/k8s-backup-restore.sh`, rehearsed once on kind on the candidate and run once on the paid 3k shape (2026-12-16): census identical, restore start to every role ready 54.9 s | measured (kind and DigitalOcean, n = 1 each) | `operator/drills/README.md`, result below |
 | Vault runbook | unseal (existing), the admin and tenant-admin tokens, rotation, key destruction on deletion, restore with PostgreSQL; rehearsed steps labelled | measured where rehearsed, else read-derived | `operator/runbooks/vault.md` |
 | Vault token expiry | admin, tenant-admin and vcpool renew through their own Vault Agent; manual renewal kept as the fallback (2026-12-16) | measured on kind | `lib/ns/nightscout.libsonnet`, `ops/vault-kubernetes-auth.js`, section below |
 | Realtime rolling restart | procedure, expected length and the late-alarm caveat | lengths measured (paid runs); procedure read-derived | `operator/runbooks/realtime-rolling-restart.md` |
@@ -98,26 +98,47 @@ real operator. Assumed **10 %**, the share the nominal campaigns ran (100 connec
 execution log 2026-11-24), until the first operator reports its own; the operator supplies it before vcpool is sized
 for production.
 
-## Proposed provider backup and restore drill (needs the maintainer's approval)
+## Provider backup and restore drill, paid 3k (run once, 2026-12-16)
 
-**What.** `operator/drills/k8s-backup-restore.sh` against the paid 3k shape on DigitalOcean (snapshot class
-`do-block-storage`), on core `79a96ca3a` and app image `rq9-app-79a96ca3a-d6428e4`, after a fresh restore of the 3k
-fixture (no capacity load). One run. It measures what kind cannot: snapshot time at about 15 GiB of database (the
-2026-12-14 run restored 39,896,096 documents), the first read of a volume made from a snapshot (provider volumes load
-lazily), restore-to-ready at 3k, and the PGDATA and WAL samples C5(6) asks the restore drill to record.
+**What ran.** `operator/drills/k8s-backup-restore.sh` from this branch against one deployment on DigitalOcean, the
+requalification case's shape (4 app nodes and 1 PostgreSQL node, `g-8vcpu-32gb`, snapshot class `do-block-storage`),
+core `79a96ca3a`, app image `rq9-app-79a96ca3a-d6428e4`, the binding rendered from this branch (so the api request is
+288 MiB, limit 504; the case's own 1,408 MiB api override was removed for this run). The deployment was brought up by
+hand from the workstation (the paid launcher runs a whole capacity campaign and cannot hand a deployment to the drill):
+claims (PostgreSQL 160 GiB), `secrets.sh seed`, apply, the primer for 3,000 tenants, then a fresh restore of the 3k
+fixture with the harness's restore Job (39,896,096 documents, COPY 3,085 s, evaluator catch-up gate CAUGHT_UP with
+3,000 tenants, 0 overdue, 0 pending, warm-up 110.9 s). No capacity load ran. Measured, n = 1:
 
-**Shape and cost estimate.** The requalification case's shape: 4 app nodes and 1 PostgreSQL node, `g-8vcpu-32gb`,
-$0.375 an hour each, so $1.875 an hour (read from `tools/mt-bench/kubernetes/rehearsal-cases/requal-cut-c-20261209.json`
-`launch`). Duration, read-derived from the 2026-12-14 run and the kind rehearsal: node pools about 10 min, stores and
-provision about 5 min, fixture restore about 53 min (3,177 s measured on 2026-12-14), roles ready about 5 min, the
-drill about 30 min (stop and census 2, snapshots 5 to 15, namespace delete 2, claims from snapshots up to 5, provision
-and roles 5, first read of about 20 GiB at the 2026-12-02 rate of about 119 MB/s, 3), close about 10 min: about 2 hours.
-**Estimate $3.75 to $5.60** (2 to 3 hours of nodes); volumes and snapshots of this size for a few hours add cents. For
-comparison the two paid 3k runs on this line closed at upper estimates of $5.42 and $5.55. Proposed ceiling $10,
-stopping to report at $8.
+| step | seconds |
+|---|---|
+| stop writers, census, stop stores | 45.3 |
+| backup (three snapshots ready in 8.4 s, read-only PostgreSQL facts Pod, Secrets, manifest) | 27.3 |
+| delete the namespace | 12.0 |
+| restore (18 Secrets, contents, claims bound) | 18.2 |
+| apply to provision complete (`existing-demo-unsealed`) | 23.0 |
+| provision complete to every role ready | 13.6 |
+| **restore start to every role ready** | **54.9** |
+| first read of the whole of PGDATA on the restored volume (24,206,059,520 B) | 151.1 (about 160 MB/s) |
 
-**Prerequisites.** The harness restores the fixture into a namespace whose binding inputs use `existing-claim`
-storage (as its fixture path does) and hands the drill those inputs; the drill runs from the workstation with
-`NS_KUBE_CONTEXT` set to the paid cluster. The capture `rqc3k-ladder-a1` was due to retire at 2026-12-15 21:50:38Z,
-so a fresh fixture restore is assumed. The backup's provider snapshots are deleted at the end
-(`cold-backup.js` "Retiring a backup") and the cleanup census checks none remain.
+- **Snapshot size.** Database 15,589,440,535 B (`pg_database_size`), PGDATA 24,203,849,925 B; the provider lists
+  the PostgreSQL snapshot at 53.36 GB (minimum disk 160 GiB), vault 0.043 GB, provision state 0.005 GB.
+- **C5(6) samples** (PGDATA / pg_wal bytes): before the backup 24,203,849,925 / 8,589,934,592; after provision
+  24,203,721,121 / 8,589,934,592; after every role ready 24,204,145,577 / 8,589,934,592. Largest sampled PGDATA
+  24,204,145,577 B (15 % of the 160 GiB claim); pg_wal stayed at 8 GiB. These are samples, not a continuous peak.
+- **Census** identical, 72 entries (rows of every table in schema `nightscout`, registry rows by state).
+- **After the restore:** own reads 100 of 100 answered 200 (99 with entries, 990 entries); 20 of 20 tokens used on
+  another tenant's host refused (401); a new tenant provisioned through admin (201 `created`), so the restored Vault
+  and the restored admin credentials worked; evaluator work rows for 3,001 tenants, 0 overdue. The same checks before
+  the drill gave the same counts. Red control: a census after that provisioning differs from the backup's in 26 of 72
+  lines (`access_keys`, `tenant_registry` and others).
+- **Restarts.** In both the first start and the restore, some roles restarted once or twice within seconds of the apply
+  (edge before `socket-edge` resolved; socket-edge, realtime, evaluator and tenant-admin before provision completed);
+  none afterwards.
+- **Image pull secret.** `cold-backup.js` restores the deployment Secrets only; the registry credential the roles pull
+  with is not one of them. In this run every role started from the nodes' image cache. On a new node, or with
+  `imagePullPolicy: Always`, the operator re-creates the pull secret after the namespace and before `apply`.
+- **Cost.** Provider close empty; upper estimate $4.08 (full fleet from arming to the absence check, 4,960 s, plus a
+  $1.50 storage reserve; invoice not seen). Nodes ran about 82 minutes ($2.56 at $1.875 an hour, read-derived).
+  Every snapshot of the backup was deleted (contents set to `Delete`); the provider's pools, volumes, droplets and
+  snapshots listings, and the cluster's namespaces, PersistentVolumes, VolumeSnapshotContents and cluster RBAC, match
+  the listings taken before the run.

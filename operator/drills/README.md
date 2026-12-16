@@ -110,11 +110,12 @@ The earlier provider rehearsal of `cold-backup.js` (prepaid DigitalOcean cluster
 2026-12-02; local `HANDOFF-K8S-COLD-BACKUP-20261202.md`) took 8.1 s to snapshot, 20.0 s to restore the claims and
 138.5 s from restore to every role ready, with hand-driven gaps.
 
-**On a provider (proposal, not run).** The same script against the paid 3k shape (DigitalOcean, `do-block-storage`
-snapshots) on a fresh restore of the 3k fixture measures what an operator needs and kind cannot show: snapshot time
-at about 15 GiB of database, the restored volume's first-read time (a volume made from a snapshot loads lazily), the
-restore-to-ready time at 3k, and the PGDATA and WAL samples that C5(6) asks the restore drill to record. Its cost
-estimate is in `docs/operator-readiness.md`.
+**On a provider, 2026-12-16** (paid 3k shape on DigitalOcean, `do-block-storage`; fresh restore of the 3k fixture,
+39.9 M documents, database 15.6 GB, PGDATA 24.2 GB; n = 1): stop and census 45.3 s, backup 27.3 s (snapshots ready in
+8.4 s), namespace delete 12.0 s, restore 18.2 s, provision 23.0 s, roles 13.6 s; **restore start to every role ready
+54.9 s**; first read of PGDATA 151.1 s; census identical (72 entries); own reads 100/100, cross-tenant 401 20/20, new
+tenant 201. Details, disk samples and cost in `docs/operator-readiness.md`. The registry pull secret is not part of
+the backup; re-create it after the namespace when the nodes do not hold the images.
 
 ## Files
 
