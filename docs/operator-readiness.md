@@ -19,9 +19,48 @@ this lane or quoted from a run's record) or **read-derived** (from reading sourc
 | Runbook accuracy (brief item 3) | `operator/runbooks/` (Compose, rehearsed 2026-11-12 on core `debcc2c7`) | sentences that name retired mechanisms; see the runbooks commit | the Kubernetes procedures above | workstation |
 | api memory request | `245 + 0.148 MiB per tenant` (`06e0cb6`), on the premise that every api Pod caches every tenant | X-1 removed that cache in core; measured api working set at 3k is 277/312 MiB median/max (2026-12-10) and 314 MiB max (2026-12-14) | a request from the measured figures | workstation |
 
-## State after this lane
+## State after this lane (branch `claude/deploy-readiness-20261215`)
 
-Filled in by the commits that close each row; see the sections below.
+| item | state | label | where |
+|---|---|---|---|
+| Metrics and alerts | thresholds carry C5's numbers (120 s; T1 2 s p95; C5(3) heap and PostgreSQL CPU; C5(6) 70 %); the rest are labelled starting points; every `nightscout_*`/`nodejs_*` name checked against core `79a96ca3a` (25 names, 0 failures; red control: two renamed metrics fail). Open: no core metric for realtime priming or the whole upload-to-frame stage (needs core) | promtool tests and name check measured; thresholds' fitness read-derived | `observability/` |
+| Provisioning throughput | 500 tenants in 7.6 s in the primer (about 3,900 a minute; the Job took 11.9 s from start to complete, about 2,500 a minute); 4 bulk calls of 100 in flight, kind on the workstation, n = 1. A provider figure comes from the operator | measured (kind) | below |
+| Connector share | an operator figure; recorded as an assumption | assumption | below |
+| Provider backup and restore drill | script `operator/drills/k8s-backup-restore.sh`, rehearsed once on kind on the candidate; the provider run is a proposal | kind measured; provider not run | `operator/drills/README.md`, proposal below |
+| Vault runbook | unseal (existing), the admin and tenant-admin tokens, rotation, key destruction on deletion, restore with PostgreSQL; rehearsed steps labelled | measured where rehearsed, else read-derived | `operator/runbooks/vault.md` |
+| Realtime rolling restart | procedure, expected length and the late-alarm caveat | lengths measured (paid runs); procedure read-derived | `operator/runbooks/realtime-rolling-restart.md` |
+| Runbook accuracy | sentences naming retired mechanisms corrected (list in the lane handoff) | read-derived against core `79a96ca3a` | `operator/runbooks/` |
+| api memory request | 288 MiB at every tier (limit 504, heap 378) | figures measured at 3k; flat across tiers read-derived | `bindings/kubernetes/lib/ns/connection-budget.libsonnet` |
+
+**Found in this lane, open (needs a decision): the admin and tenant-admin Vault tokens expire 24 h after the last
+provision run.** Measured on kind: both tokens have `creation_ttl` 86,400 s, renewable, not periodic; with the admin
+token revoked (standing in for expiry) provisioning is refused (`TENANT_PROVISION_VAULT_REFUSED`); re-running the
+provision Job re-issues the same id. Read-derived: core does not renew these tokens (no `renew-self` in `lib/`), and the
+binding runs the provision Job only at apply, so a deployment that runs longer than a day without a re-apply cannot
+provision tenants, destroy a deleted tenant's key, enter tenant secrets or use tenant-admin's owner credentials.
+Serving tenants is not affected. Options: (a) give admin and tenant-admin the Vault Agent sidecar and Kubernetes auth
+the api already has (no core change; both read the token file at every call); (b) periodic tokens plus a renewal in
+core; (c) an operator CronJob that renews or re-runs provision daily. Recommendation: (a), the mechanism already built and
+measured for the api. Until then `operator/runbooks/vault.md` gives the manual renewal.
+
+## Provisioning throughput (measured once, kind)
+
+Kind cluster of two nodes on the workstation (16 cores shared with everything else), core `79a96ca3a`, app image
+`rq9-app-79a96ca3a-d6428e4`, PostgreSQL and Vault on CSI hostpath volumes, evaluator and realtime K 2, api 2 replicas.
+The rendered primer Job (`prime.js provision --tenant-count 500 --concurrency 4`: bulk calls of 100 through admin,
+each tenant gets its registry rows, credentials and a Vault Transit key) provisioned 500 tenants: **7,606 ms** in the
+process (`elapsedMs`), **11.9 s** from unsuspending the Job to its completion (Pod start included). n = 1. That is
+about 3,900 tenants a minute in the process and 2,500 a minute for the Job; kind latency figures are not comparable
+with a provider's (C5(4)). A single tenant through the same path took 1,109 ms. A provider's figure, and whether
+provisioning keeps this rate with live load, come from the operator's own run of the primer or its admin client.
+
+## Connector share (assumption)
+
+The share of tenants that use a connector (vcpool pulls their data from another Nightscout) sizes the vcpool role, one
+replica that owns every connector tenant (`lib/ns/vcpool.libsonnet`), and its database pool. No figure exists for a
+real operator. Assumed **10 %**, the share the nominal campaigns ran (100 connector tenants of 1,000, alignment
+execution log 2026-11-24), until the first operator reports its own; the operator supplies it before vcpool is sized
+for production.
 
 ## Proposed provider backup and restore drill (needs the maintainer's approval)
 
