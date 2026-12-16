@@ -10,25 +10,37 @@ people who use it see no current data from it. Tell them, in plain words, to rel
 pump's own display and alarms until the site is back. Do that before starting any step below that
 closes a tenant or stops the deployment.
 
-## Generation-based tenant restore
+## Tenant restore on the candidate (core `79a96ca3a`)
 
-Before upgrading, stop every process that uses the previous operation-window protocol. Regenerate the serving and private operator configurations as a pair. Run the admin pre-start verification before starting the new roles. The operator reads the verified evaluator selection when it captures, restores or resumes a selected native tenant.
+A tenant-local restore advances the tenant's generation and suspends it. Uploaders receive a retryable refusal
+while it is suspended. In-flight database transactions finish before data replacement starts (decision
+`restore-suspend-drain-replace`). Other tenants continue serving. After activation, each role drops what it
+cached for the tenant when it sees the new generation; a replica that was offline rejoins on that generation.
+The restore does not wait on serving roles.
 
-Restore advances the selected tenant’s generation and suspends it. Uploaders receive a retryable refusal while it is suspended. In-flight database transactions finish before data replacement starts. Other tenants continue serving. After activation, each role rebuilds its tenant state when it sees the new generation. A replica that was offline can rejoin on that generation.
+Use the private operator container to inspect an interrupted restore (`restore.js inspect --tenant <tenant>`).
+The reported claim identifies the tenant, generation and restore artifact. A `before-data` interruption kept
+the preceding data. A `data-replaced` interruption kept the committed replacement. When inspection reports that
+the claim is resumable, run `restore.js resume --tenant <tenant> --claim <claimId>` with the exact inspected
+claim. A refused or uncertain outcome requires another inspection. Confirm the active generation, the matching
+resume record and actual tenant service before telling users that service has returned.
 
-Use the private operator container to inspect an interrupted restore (`restore.js inspect --tenant <tenant>`). The reported claim identifies the tenant, generation and restore artifact. A `before-data` interruption kept the preceding data. A `data-replaced` interruption kept the committed replacement. When the original backend has gone and inspection reports that the claim is resumable, run `restore.js resume --tenant <tenant> --claim <claimId>` with the exact inspected claim. A refused or uncertain outcome requires another inspection. Confirm the active generation, the matching resume record and actual tenant service before telling users that service has returned. A selection-proof refusal requires the intended configuration and current verified evaluator contract. Historical operation markers and clearance rows remain available for audit.
+After restoring a tenant, require an authenticated reconnect that shows a restored reading and a new reading
+from the current generation. Until then, keep users on their primary display and alarms.
 
-For a retained native database, stop the old evaluator, provisioner and serving roles before switching images. Preserve the private operation documents. Using the paired image and a direct migration-admin connection from `NS_RECEIPT_ADMIN_PG`, stage the updated private provisioning document in a new file.
+A confirmed tenant deletion cannot be restored: the tenant's rows are erased and its Vault key is destroyed
+(decision `tenant-deletion-irreversible`). An export taken before the deletion request is the only copy, and
+it cannot be restored once the key is gone. Recommission and key retention are retired.
 
-```bash
-node deploy/multitenant/native-lifecycle.js "$EVALUATOR_OPERATION_FILE" "$ADMIN_CONFIG_FILE" "$NEW_ADMIN_CONFIG_FILE"
-```
+The operator uses its own private pool of one connection. The procedures below were rehearsed on core
+`debcc2c7` (2026-11-12) and keep that scope; where the candidate differs, the difference is stated.
 
-The cutover checks the source identity, generation range, completed-row contract and evaluator ownership lock. It records the current lifecycle phase as pending work where the receipt advances. The evaluator retains responsibility for completing that work. An interrupted row migration rolls back. If private file staging fails after commit, repeat the command with a fresh output filename. Install the staged document with the existing provisioner's file ownership and permissions. Re-run platform pre-start verification before starting serving roles. Keep the paired image and provisioning document together on restart. A downgrade requires a coordinated pre-upgrade database and configuration restore.
+## Kubernetes procedures
 
-After restoring a tenant, require an authenticated reconnect that shows a restored reading and a new reading from the current generation. Until then, keep users on their primary display and alarms.
-
-The operator uses its own private pool of one connection. The earlier cohort and `clear-operations` procedures below document the pinned historical rehearsal and apply only to that revision.
+| situation | runbook |
+|---|---|
+| a planned realtime rolling restart (expected length, what followers see) | [realtime-rolling-restart.md](realtime-rolling-restart.md) |
+| Vault seals itself again after a restart | [host-and-dependency-replacement.md](host-and-dependency-replacement.md#kubernetes-binding) |
 
 ## Historical rehearsal on the pinned revision
 
@@ -80,11 +92,10 @@ SELECT tenant_id, state FROM nightscout.tenant_registry WHERE tenant_id = '<tena
 
 At each of these the procedure ends and a person decides. They are the same on every runbook.
 
-1. **A tenant is held closed and no restore is running.** With a core that has the operator's
-   `resume` (core branch `claude/restore-resume-20261113`; core `debcc2c7` does not have it), follow
-   "A tenant held closed by an interrupted restore" below. Stop, and take the persisted state to the
-   maintainers, when `inspect` does not say `"resumable":true`, when `resume` is refused, or when the
-   core has no `resume`. It stays closed after waiting, after a second restore attempt (refused,
+1. **A tenant is held closed and no restore is running.** Follow "A tenant held closed by an
+   interrupted restore" below (the candidate has `resume`, `lib/tenant-lifecycle/restore-resume.js`;
+   core `debcc2c7` did not). Stop, and take the persisted state to the maintainers, when `inspect` does
+   not say `"resumable":true` or when `resume` is refused. It stays closed after waiting, after a second restore attempt (refused,
    `LIFECYCLE_RESTORE_ALREADY_SUSPENDED`) and after a role restart (rehearsed).
    **Never** update the window row, delete an audit or operation row, or change the claim by hand:
    the stored rows may be half of what you think they are, and every role caches what it last proved.
@@ -148,8 +159,9 @@ maintainers.
 
 ## Decided, and not yet in this source
 
-Two maintainer decisions of 2026-11-12 change what an operator will be able to do. Neither is in core
-`debcc2c7` or this binding, so no step in these runbooks uses them and nothing here rehearses them.
+Two maintainer decisions of 2026-11-12 change what an operator will be able to do. Neither is fully in the
+candidate core `79a96ca3a` or this binding; what is built is stated below, and no step in these runbooks uses
+the rest.
 The decisions live in the alignment workspace, `releases/cgm-remote-monitor-16.0.0/decisions.md`.
 
 - **`tenant-ensure-and-factory-reset`.** Two operator operations. `ensure` (create or repair)
@@ -161,10 +173,11 @@ The decisions live in the alignment workspace, `releases/cgm-remote-monitor-16.0
   `factory reset` would be the supported answer once they exist. Whether either reissues a lost root
   secret is not decided; until it is, stop condition 4 stands as written. Reopening a tenant held
   closed is the operator's `resume` (decision `restore-resume-and-precheck`), not factory reset.
-- **`realtime-automatic-recovery`.** Realtime workers restart on failure and keep their shards; a
-  surviving worker takes over after a grace period. In this binding every role still has
-  `restart: "no"` (`bindings/compose/multitenant/compose.yaml:11`), so today the operator restarts a
-  dead role. A restore does not wait on serving roles, so a role that dies or restarts during a restore
+- **`realtime-automatic-recovery`.** Realtime workers restart on failure and keep their shards (built);
+  a surviving worker takes over after a grace period (not built: a slice is its StatefulSet ordinal, and
+  the same ordinal comes back). The Compose binding restarts every serving role on failure
+  (`restart: ${NS_COMPOSE_RESTART:-on-failure}`, `bindings/compose/multitenant/compose.yaml`, decision
+  `compose-restart-on-failure`; one-shot steps never restart) and Kubernetes restarts a failed container. A restore does not wait on serving roles, so a role that dies or restarts during a restore
   neither holds the tenant closed nor reopens it; the role drops what it cached when it reads the
   tenant's new generation (core C6(5) and C2(9), read-derived; the restore completing with realtime killed or
   paused was observed 2026-12-02 with the former `participant-death` and `lost-acknowledgement` drill modes).

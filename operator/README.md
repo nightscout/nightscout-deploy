@@ -1,9 +1,11 @@
 # Operator tooling
 
-*Operator-facing. Status: the runbooks and drills below are rehearsed on the synthetic single-host
-Compose binding only (`bindings/compose/multitenant`, core `debcc2c7`, 2026-11-12). They are not a
-production admission of any deployment; the measurements are in the alignment workspace record
-`reports/tenancy/recovery-drills-2026-11-12/README.md`.*
+*Operator-facing. Status: the Compose runbooks and drills are rehearsed on the synthetic single-host
+Compose binding (`bindings/compose/multitenant`, core `debcc2c7`, 2026-11-12; measurements in the alignment
+workspace record `reports/tenancy/recovery-drills-2026-11-12/README.md`), with the sentences that no longer
+match the candidate core `79a96ca3a` corrected on 2026-12-15. The Kubernetes procedures are listed in
+[`runbooks/README.md`](runbooks/README.md#kubernetes-procedures) with their own labels. None of this is a
+production admission of any deployment.*
 
 | part | state | holds |
 |---|---|---|

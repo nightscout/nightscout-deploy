@@ -3,8 +3,9 @@
 *Operator-facing. Rehearsed 2026-11-12 on the synthetic Compose binding; see the status line and the
 stop conditions in [README.md](README.md).*
 
-The bootstrap is the one step that creates database roles and schemas, runs the migrations, sets
-grants and prepares the Vault. Its first run seeds the deployment. Every later run (each `up`, an
+The bootstrap is the one step that creates the database logins, runs the migrations (one schema,
+`nightscout`, whose baseline creates one NOLOGIN group role per process and its grants), grants each
+login membership of its group role and prepares the Vault. Its first run seeds the deployment. Every later run (each `up`, an
 upgrade, a restore) sets the same grants and Vault policies again, so the deployment matches a
 fresh one at the new revision. It never changes a running role's password or Vault token. It
 records the exact source and deployment revisions it ran for.

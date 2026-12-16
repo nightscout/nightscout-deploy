@@ -18,11 +18,12 @@ what you may do. "Retry" always means the same request with the same identifiers
 
 ## After any role death
 
-Realtime workers are decided to restart on their own (`realtime-automatic-recovery`); in this binding
-no role does yet. Steps 2 to 4 apply either way: an automatic restart brings the process back, not
-the tenant that a restore had closed.
+Serving roles restart on their own (Compose `restart: on-failure`; Kubernetes restarts the container).
+Steps 2 to 4 apply either way: an automatic restart brings the process back, not the tenant that a
+restore had closed.
 
-1. Restart the dead role (`stack.sh compose up -d --wait <role>`).
+1. If the role did not come back (a lab with `NS_COMPOSE_RESTART=no`, or it keeps exiting), start it
+   (`stack.sh compose up -d --wait <role>`) and read its log.
 2. For every tenant: read the window.
 3. A tenant that is `active` is serving. A tenant-local restore suspends the tenant and waits for
    in-flight transactions, and a killed role's transactions are already gone (decision

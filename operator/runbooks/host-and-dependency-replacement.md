@@ -5,14 +5,14 @@ the status line and the stop conditions in [README.md](README.md).*
 
 | what was restarted or replaced | what users see | recovery (rehearsed) |
 |---|---|---|
-| one application role | API: requests fail (the edge answers 502 or 504) until it is back. Others: that role's output pauses | start that role again. Nothing else is restarted. Then read every tenant's unfinished-operation count ([role-death-mid-operation.md](role-death-mid-operation.md)) |
+| one application role | API: requests fail (the edge answers 502 or 504) until it is back. Others: that role's output pauses | the restart policy starts it again (Compose `on-failure`; Kubernetes restarts the container); if it stays down, start it. Nothing else is restarted. Then read every tenant's unfinished-operation count ([role-death-mid-operation.md](role-death-mid-operation.md)) |
 | Vault (restart, or it comes back sealed) | requests that need a tenant's Transit key (provisioning, tenant secrets) are refused as unavailable and retryable; tenants already admitted keep serving, as token and credential checks do not call Vault; the roles stay up | unseal (`stack.sh bootstrap` does only that on a completed deployment). No role is restarted |
-| PostgreSQL (restart, or an outage, on the same data) | **every tenant is refused** (the edge answers 503) while PostgreSQL is away and for a few seconds after it is back | with a core that recovers in place (below): none; the roles reconnect by themselves. Verify with a tenant request. With an older core: restart **every** application role, in order: `stack.sh roles-restart` |
+| PostgreSQL (restart, or an outage, on the same data) | **every tenant is refused** (the edge answers 503) while PostgreSQL is away and for a few seconds after it is back | none: the candidate recovers in place (below); the roles reconnect by themselves and the evaluator exits once and is restarted. Verify with a tenant request |
 | the host, or any volume | everything is down | whole-deployment recovery from a cold backup: [backup-and-restore.md](backup-and-restore.md), part D |
 
 The maintainer decision `realtime-automatic-recovery` (2026-11-12) makes realtime workers restart on
-failure and lets a peer take over after a grace period. It is not in this binding yet: the first row
-above is still done by hand. See [README.md](README.md), "Decided, and not yet in this source".
+failure (built: the restart policy) and lets a peer take over after a grace period (not built). See
+[README.md](README.md), "Decided, and not yet in this source".
 
 ## After a PostgreSQL restart or outage
 
@@ -57,7 +57,8 @@ What to do:
 2. Read every tenant's window ([role-death-mid-operation.md](role-death-mid-operation.md)).
 3. A tenant-local restore that was running across the outage is refused. Start it again.
 
-**With an older core** (rehearsed three times on 2026-11-12): the API role's container health check
+**With an older core** (rehearsed three times on 2026-11-12 on core `debcc2c7`; historical: the candidate
+`79a96ca3a` recovers in place, and the cohort refusal code below no longer exists): the API role's container health check
 stays `healthy` while it refuses every tenant, and in one run the tenant-admin process exited on its
 own. Run `stack.sh roles-restart` after any PostgreSQL restart without waiting for a health check,
 and verify with a real tenant request. A tenant-local restore attempted before the roles are
@@ -106,16 +107,14 @@ different state path and public name changes are `UNMEASURED`.
 
 Drills: `drill-dependency-restart.sh api-death | vault-restart | postgres-restart | postgres-outage`, `drill-host-replacement.sh`.
 
-## Credential and Vault recovery on a selected streaming deployment
+## Credential and Vault recovery with the Compose Vault Agent overlay
 
-Read the prepared source/image identity and selected static worker roster before
-using this section. Earlier rehearsals above keep their original source and
-scope. Same-ordinal platform replacement preserves each worker's ordinal and
-worker count. It does not authorize a spare worker, takeover by a different
-ordinal, or an uncoordinated change in worker count. A strict producer failure
-pauses later intake for every slice until the producer restarts and replays.
-Accepted work can finish during that pause. Measure the restart and replay on
-the actual deployment before claiming a recovery-time bound.
+Read the prepared source/image identity before using this section. Earlier
+rehearsals above keep their original source and scope. Same-ordinal platform
+replacement preserves each slice's ordinal and the slice count; it does not
+authorize a spare worker, takeover by a different ordinal, or an uncoordinated
+change of K. Measure a restart on the actual deployment before claiming a
+recovery-time bound.
 
 The opt-in [Vault Agent recipe](../../bindings/compose/vault-agent/README.md)
 owns AppRole login and the token sink. A nonempty sink is a file observation;

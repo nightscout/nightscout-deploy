@@ -26,7 +26,7 @@ operator-supplied, verified registry references or another explicitly qualified 
 |---|---|
 | API, realtime, evaluator, tenant-admin | api: a Deployment, RollingUpdate (Kubernetes defaults), `apiReplicas` (2–16) replicas, a PodDisruptionBudget. tenant-admin: one Deployment, Recreate, one replica. evaluator, realtime: StatefulSets (slice = pod index), each with a PodDisruptionBudget (maxUnavailable 1) per set and a default hostname topology spread per set (maxSkew 1, ScheduleAnyway, selecting component plus the slices label; an authored placement `topologySpreadConstraints` replaces it). Private HTTP between roles |
 | PostgreSQL | Explicit supplied image digest and the source connection settings; image entrypoint retained for initdb |
-| Source bootstrap | Explicit no-retry Job with a finite deadline; consumes seeded credentials and creates roles, schemas and Vault tokens; each role mounts its scoped credential Secret |
+| Source bootstrap | Explicit no-retry Job with a finite deadline; consumes seeded credentials, creates the logins and grants each its process's group role (the one `nightscout` schema and its NOLOGIN group roles come from core's baseline migrations), and creates the Vault tokens; each role mounts its scoped credential Secret |
 | API Vault policy | Kubernetes-auth helper imports the source-created policy and adapts the supported tokenFile; projected audience-bound token feeds the native Vault Agent sidecar |
 | Admin | Core admin entrypoint with mounted credentials and its Pod IP from the downward API, behind a ClusterIP and operator-only NetworkPolicy |
 | UI and edge | Source UI preload/command and byte-identical nginx asset; ClusterIP consumer entry |
@@ -489,7 +489,7 @@ performed by the offline checks above.
    headless `vault-bootstrap` Service, including during unseal; the serving Service uses Vault
    health readiness. The fixture certificate covers both Service names. The Job completes after
    Kubernetes auth is configured; the roles start from their seeded documents and become ready once
-   their schemas and Vault tokens exist.
+   the schema and their Vault tokens exist.
 4. Run the optional primer Job with suspension disabled when synthetic tenants are needed. It
    provisions the `--tenant-count` roster through admin and writes its private results to
    `/run/ns-client` on its own volume: the `primer-results` claim with dynamic storage, a claim

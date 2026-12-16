@@ -12,7 +12,7 @@ There are two different restores. Choose by what was lost.
 | other tenants | keep working throughout; nothing of theirs changes | return to the backup instant with everyone else |
 | history | moves **forward**: changed records get new server timestamps, records made after the export become deletion records, so a client that syncs incrementally converges | is **replaced**: clients that synced after the backup hold records the server no longer has |
 | keys, credentials, access, settings | stay current; not taken from the artifact | return to the backup instant |
-| needs | the tenant open, every cohort role healthy | every container stopped |
+| needs | the tenant open, every serving role healthy | every container stopped |
 
 ## A. Export one tenant (take the artifact)
 
@@ -39,12 +39,9 @@ Tell the tenant's users first: the site is closed for the length of the restore.
    Success prints `"state":"restored-and-active"`. A refusal prints one line with an `error` code
    and the words "Do not automatically replay or reopen the tenant"; an unknown digest is `ENOENT`
    and closes nothing.
-   A refusal that leaves the window `active` closed nothing. One such refusal is
-   `RESTORE_COHORT_UNKNOWN_BACKEND`: a database session that is not one of the cohort's was present.
-   Rehearsed twice: it happens for about a minute after provisioning activity and then clears (the
-   attribution to the admin service's provisioning sessions is read-derived). Do not restore while
-   tenants are being provisioned. If the refusal does not clear, find the session before doing
-   anything else; an unknown session with data authority is a finding of its own.
+   A refusal that leaves the window `active` closed nothing. (The 2026-11-12 rehearsal saw
+   `RESTORE_COHORT_UNKNOWN_BACKEND` for about a minute after provisioning; that check was retired with
+   the cohort, and the candidate's restore drains in-flight transactions instead.)
 3. **Verify state.** Read back, through the API, records you know were in the export: they have the
    exported values; records created after the export read as deleted.
 4. **Verify history, separately.** Ask the history endpoint for everything after the last timestamp a
@@ -123,5 +120,8 @@ Rehearsed by `drill-host-replacement.sh`: an archive with one changed byte is re
 anything is created; the database and state without the Vault volume are refused and no role starts;
 the census matches after a correct restore and differs after one new write.
 
-Not covered: an online backup, point-in-time recovery, a logical dump, restoring into a different
-state path, and a backup older than the service credentials' lifetime (24 hours in the lab binding).
+Not covered: an online backup, point-in-time recovery, a logical dump, and restoring into a different
+state path. A backup older than the role tokens' 24-hour lifetime: the bootstrap that `roles-up` runs
+first recreates a role token that no longer exists, with the same id (`registry-bootstrap.js`
+`ensureToken`; read-derived, not rehearsed on Compose).
+
