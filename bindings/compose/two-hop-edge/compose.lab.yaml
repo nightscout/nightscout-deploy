@@ -1,0 +1,17 @@
+# The two lab hops, a separate Compose project on the binding's edge network (two-hop.sh sets the variables).
+networks:
+  edge: {external: true, name: "${TWO_HOP_EDGE_NETWORK:?}"}
+services:
+  lookup:
+    image: ${TWO_HOP_NGINX_IMAGE:?}
+    networks: [edge]
+    volumes:
+      - ${TWO_HOP_STATE:?}/nginx-lookup.conf:/etc/nginx/nginx.conf:ro
+      - ${TWO_HOP_STATE:?}/hosts.map:/etc/lab/hosts.map:ro
+  tls:
+    image: ${TWO_HOP_NGINX_IMAGE:?}
+    networks: [edge]
+    depends_on: [lookup]
+    volumes:
+      - ${TWO_HOP_STATE:?}/nginx-tls.conf:/etc/nginx/nginx.conf:ro
+      - ${TWO_HOP_STATE:?}/tls:/etc/lab-tls:ro
