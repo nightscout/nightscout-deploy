@@ -25,6 +25,16 @@ const HOP = ['connection', 'keep-alive', 'proxy-connection', 'te', 'trailer', 'u
 // clients of a restarting slice spread their retries; a slice's own 503 passes through with its own.
 const RETRY_AFTER_SECONDS = Object.freeze({ min: 1, max: 5 });
 const retryAfter = () => String(RETRY_AFTER_SECONDS.min + Math.floor(Math.random() * (RETRY_AFTER_SECONDS.max - RETRY_AFTER_SECONDS.min + 1)));
+// Tenant selection reads Host only. X-Forwarded-Host and X-Forwarded-Proto reach this edge only from the
+// binding's nginx, which passes them from its own trusted peers and clears them otherwise (nginx.conf,
+// decision deployment-ingress-peer-list-trust); they serve realtime's public-origin check, never the
+// route, so they are left out of the selection and forwarded unchanged. X-Resolved-Tenant still refuses.
+const FORWARDED = ['x-forwarded-host', 'x-forwarded-proto'];
+function selection(req) {
+  const rawHeaders = [];
+  for (let i = 0; i + 1 < req.rawHeaders.length; i += 2) if (!FORWARDED.includes(String(req.rawHeaders[i]).toLowerCase())) rawHeaders.push(req.rawHeaders[i], req.rawHeaders[i + 1]);
+  return { headers: req.headers, rawHeaders, socket: req.socket, url: req.url, method: req.method };
+}
 function withoutHop(headers) {
   const named = String(headers.connection || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean);
   const out = {};
@@ -84,7 +94,7 @@ function create({ resolver, placement, timeoutMs = 60000, connectTimeoutMs = 500
     try {
       if (closing || active.size >= maxConnections) return refused(target, 503);
       if (!/^\/socket\.io\/(?:\?|$)/.test(req.url) || !['GET','POST','OPTIONS'].includes(req.method)) return refused(target, 404);
-      const tenant = await resolver.resolveTenant(req);
+      const tenant = await resolver.resolveTenant(selection(req));
       if (target.destroyed || closing) return;
       if (active.size >= maxConnections) return refused(target, 503);
       const entry = destinationOf(new URL(placement.route(tenant).consumerOrigin));

@@ -20,7 +20,8 @@ test('canonical tenant routing follows current map; selectors and unknown hosts 
   const resolverFactory = require(core + '/lib/tenant-registry/resolver').createRegistryResolver;
   const a = '11111111-1111-4111-8111-111111111111', b = '22222222-2222-4222-8222-222222222222';
   let calls = 0;
-  const servers = ['one','two'].map(label => http.createServer((req, res) => { calls++; res.end(label + ':' + req.headers.host); }));
+  let forwarded;
+  const servers = ['one','two'].map(label => http.createServer((req, res) => { calls++; forwarded = [req.headers['x-forwarded-host'], req.headers['x-forwarded-proto']]; res.end(label + ':' + req.headers.host); }));
   const origins = await Promise.all(servers.map(listen));
   const reader = ui.create({ settings: { maxTenants: 2, refreshMs: 250, maxInflight: 8, theme: 'default' },
     store: { revision: async () => '1', entry: async () => { throw new Error('No tenant attributes'); }, lookup: async (host, kind) => kind === 'alias' && ({ 'one.example.test': a, 'two.example.test': b })[host] ? { tenant: ({ 'one.example.test': a, 'two.example.test': b })[host], state: 'active' } : null }, resolverFactory });
@@ -32,8 +33,14 @@ test('canonical tenant routing follows current map; selectors and unknown hosts 
     assert.deepEqual(await get(origin, 'one.example.test'), { status: 200, body: 'one:one.example.test' });
     assert.equal((await get(origin, 'two.example.test')).body, 'two:two.example.test');
     const before = calls;
-    for (const [host, headers] of [['unknown.example.test', {}], ['one.example.test', { 'x-resolved-tenant': b }], ['one.example.test', { 'x-forwarded-host': 'two.example.test' }]]) assert.equal((await get(origin, host, undefined, headers)).status, 421);
+    for (const [host, headers] of [['unknown.example.test', {}], ['one.example.test', { 'x-resolved-tenant': b }], ['one.example.test', { 'x-resolved-tenant': b, 'x-forwarded-host': 'one.example.test' }]]) assert.equal((await get(origin, host, undefined, headers)).status, 421);
     assert.equal(calls, before);
+    // Forwarded headers (passed by nginx from its trusted peers only) never select the route: Host does, and
+    // they reach realtime unchanged for its origin check; realtime's own resolver judges a conflicting one.
+    assert.deepEqual(await get(origin, 'one.example.test', undefined, { 'x-forwarded-host': 'two.example.test', 'x-forwarded-proto': 'https' }), { status: 200, body: 'one:one.example.test' });
+    assert.deepEqual(forwarded, ['two.example.test', 'https']);
+    assert.equal((await get(origin, 'unknown.example.test', undefined, { 'x-forwarded-host': 'one.example.test' })).status, 421);
+    assert.equal(calls, before + 1);
     routes.set(a, origins[1]);
     assert.equal((await get(origin, 'one.example.test')).body, 'two:one.example.test');
     assert.equal((await get(origin, 'two.example.test')).body, 'two:two.example.test');
