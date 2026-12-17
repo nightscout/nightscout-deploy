@@ -91,7 +91,7 @@ function prepare (args) {
     'NS_M7_DIAGNOSTICS=' + diagnostics.enabled + '\nNS_M7_DIAGNOSTICS_INTERVAL_MS=' + diagnostics.interval + '\n' +
     require('./clinical-isolation').envLines(clinicalIsolation) +
     (process.env.NS_VCPOOL === '1' ? 'NS_VCPOOL=1\nNS_VCPOOL_ALLOW_HOSTS=' + (process.env.NS_VCPOOL_ALLOW_HOSTS || '') + '\nNS_VCPOOL_ALLOW_INSECURE_HTTP=' + (process.env.NS_VCPOOL_ALLOW_INSECURE_HTTP || 'false') + '\n' : '') +
-    'NS_DEMO_STATE=' + state + '\nNS_DEMO_BIND=' + options.bind + '\nNS_DEMO_PORT=' + options.port + '\nNS_SOURCE_COMMIT=' + source + '\n');
+    'NS_TRUST_PROXY=' + require('./networks').trustProxy(selectedNetworks) + '\nNS_DEMO_STATE=' + state + '\nNS_DEMO_BIND=' + options.bind + '\nNS_DEMO_PORT=' + options.port + '\nNS_SOURCE_COMMIT=' + source + '\n');
   process.stdout.write('Prepared private synthetic deployment state. Start it with one up.\n');
   process.stdout.write(JSON.stringify({ inputTransport: 'writer-driven', apiReplicas, evaluatorSlices: selectedEvaluator?.workers ?? 1, realtimeSlices: selectedRealtime?.workers ?? 1, coreCommit: source, deployCommit, fixture: 'fresh' }) + '\n');
   return {state, source};

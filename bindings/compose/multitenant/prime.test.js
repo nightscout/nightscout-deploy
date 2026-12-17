@@ -143,3 +143,17 @@ test('the lock of a primer killed mid-run goes stale and the retry takes over; a
     } finally { Object.assign(lockTiming, saved); }
   });
 });
+
+test('a tenant with only an internalHost is keyed by it; operator-chain names are not roster hosts', async () => {
+  await admin(call => ({ body: { results: call.body.tenants.map(created) } }), async (config, dir, calls) => {
+    const rows = [{ id: id(0), internalHost: 't-0001.internal', issueRootSecret: true }, { id: id(1), hosts: ['two.example.test'], internalHost: 't-0002.internal', issueRootSecret: true }];
+    await provision({ ...config, seed: rows }, dir, { concurrency: 1 });
+    assert.equal(calls[0].body.tenants[0].internalHost, 't-0001.internal');
+    const saved = roster(dir).tenants;
+    assert.deepEqual([saved[0].host, saved[0].hosts, saved[0].internalHost], ['t-0001.internal', [], 't-0001.internal']);
+    assert.deepEqual([saved[1].host, saved[1].hosts, saved[1].internalHost], ['two.example.test', ['two.example.test'], 't-0002.internal']);
+    const before = calls.length;
+    await provision({ ...config, seed: rows }, dir, { concurrency: 1 });
+    assert.equal(calls.length, before, 'a re-run sends nothing');
+  });
+});

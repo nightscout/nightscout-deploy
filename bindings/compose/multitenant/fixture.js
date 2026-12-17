@@ -81,6 +81,10 @@ function retarget (env, selected, commits) {
   const next = { ...env, NS_DEMO_PROJECT: require('./project').validate(selected.project), NS_DEMO_STATE: selected.state,
     NS_SOURCE_COMMIT: commits.source, NS_DEPLOY_COMMIT: commits.deploy };
   if (process.env.NS_DEMO_IMAGE) next.NS_DEMO_IMAGE = process.env.NS_DEMO_IMAGE;
+  const networks = require('./networks');
+  if (selected['backend-subnet'] || process.env.NS_TRUST_PROXY !== undefined || next.NS_TRUST_PROXY === undefined) {
+    next.NS_TRUST_PROXY = networks.trustProxy(networks.select(selected['backend-subnet'], selected['edge-subnet']));
+  }
   if (selected.bind) next.NS_DEMO_BIND = selected.bind;
   if (selected.port) next.NS_DEMO_PORT = selected.port;
   return next;

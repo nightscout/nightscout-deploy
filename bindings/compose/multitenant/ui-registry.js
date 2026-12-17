@@ -24,7 +24,7 @@ async function authority(connection) {
 function create({ settings, store, resolverFactory, close = async () => {}, resolverOptions = {} }) {
   let inflight = 0, closed = false, closing;
   const presentation = Object.freeze({ theme: settings.theme });
-  const resolver = resolverFactory({ store, mode: 'direct-alias', maxTenants: settings.maxTenants, refreshMs: settings.refreshMs,
+  const resolver = resolverFactory({ store, maxTenants: settings.maxTenants, refreshMs: settings.refreshMs,
     ...resolverOptions, onError: () => {} });
   async function resolveTenant(request) {
     if (closed || inflight >= settings.maxInflight) throw fail('UI_REGISTRY_UNAVAILABLE');
@@ -52,7 +52,9 @@ async function open({ config, source = process.env, root = ROOT } = {}) {
   try {
     await authority(connection);
     const store = require(path.join(root, 'lib/tenant-registry/postgres')).create({ connection });
-    reader = create({ settings, store, resolverFactory: require(path.join(root, 'lib/tenant-registry/resolver')).createRegistryResolver, close: () => connection.end() });
+    // The deployment's one peer list (core lib/server/serve/peer-trust.js): TRUST_PROXY is required, as in every role.
+    const trustedProxy = require(path.join(root, 'lib/server/serve/peer-trust')).predicate(source.TRUST_PROXY);
+    reader = create({ settings, store, resolverOptions: { trustedProxy }, resolverFactory: require(path.join(root, 'lib/tenant-registry/resolver')).createRegistryResolver, close: () => connection.end() });
     await reader.start();
     return reader;
   } catch (error) { if (reader) await reader.close().catch(() => {}); else await connection.end().catch(() => {}); throw error; }

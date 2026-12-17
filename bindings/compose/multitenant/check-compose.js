@@ -93,6 +93,9 @@ function checkSharedMemory (config) {
 // core gives every tenant environment that one value (core lib/server/tenant-app/environment.js).
 function checkPredictionsMaxSize (config) {
   assert(Object.hasOwn(config.services.api.environment || {}, 'PREDICTIONS_MAX_SIZE'), 'api must receive PREDICTIONS_MAX_SIZE');
+  // The one peer list (decision deployment-ingress-peer-list-trust): every multitenant role refuses to start without TRUST_PROXY.
+  for (const name of ['api', 'realtime', 'tenant-admin', 'ui']) assert(config.services[name].environment?.TRUST_PROXY, name + ' must receive TRUST_PROXY');
+  for (const [name, service] of Object.entries(config.services)) for (const key of ['NS_TENANT_RESOLUTION', 'NS_TRUSTED_PEERS']) assert(!Object.hasOwn(service.environment || {}, key), name + ' must not set retired ' + key);
   return true;
 }
 function check (config) {
@@ -134,7 +137,7 @@ if (require.main === module) {
   try {
     const bytes = execFileSync('docker', ['compose', '--profile', '*', '-f', 'compose.yaml', 'config', '--format', 'json'], {
       cwd: __dirname, encoding: 'utf8', env: {...process.env,
-        NS_DEMO_STATE: process.env.NS_DEMO_STATE || '/tmp/ns-compose-source-check',
+        NS_DEMO_STATE: process.env.NS_DEMO_STATE || '/tmp/ns-compose-source-check', NS_TRUST_PROXY: process.env.NS_TRUST_PROXY || '10.0.0.0/8',
         NS_SOURCE_COMMIT: process.env.NS_SOURCE_COMMIT || '0'.repeat(40), NS_DEPLOY_COMMIT: process.env.NS_DEPLOY_COMMIT || '0'.repeat(40)}
     });
     const config = JSON.parse(bytes); check(config);
@@ -144,6 +147,9 @@ if (require.main === module) {
     const uncapped = structuredClone(config);
     delete uncapped.services.api.environment.PREDICTIONS_MAX_SIZE;
     assert.throws(() => check(uncapped), /api must receive PREDICTIONS_MAX_SIZE/, 'Prediction cap passthrough control must fail');
+    const unpeered = structuredClone(config);
+    delete unpeered.services.realtime.environment.TRUST_PROXY;
+    assert.throws(() => check(unpeered), /realtime must receive TRUST_PROXY/, 'Peer-list control must fail');
     const smallShm = structuredClone(config);
     delete smallShm.services.postgres.shm_size;
     assert.throws(() => check(smallShm), /PostgreSQL \/dev\/shm must be at least 1073741824 bytes/, 'Shared-memory control must fail');

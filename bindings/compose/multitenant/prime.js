@@ -7,7 +7,7 @@
 // tenant DATA API call: the role, owner, data subject and its access token come
 // back from provisioning. Synthetic data loading belongs to the bench harness.
 //
-// Roster: tenants.json { version: 1, tenants: [{ id, host, hosts, subject,
+// Roster: tenants.json { version: 1, tenants: [{ id, host, hosts, internalHost?, subject,
 // dataToken?, jwt?, jwtExpiresAt?, ownerSubject, rootSecret? }] }, rewritten
 // atomically after every batch. A tenant already in the roster is not sent
 // again, so a completed run re-runs with no traffic. Provisioning returns the
@@ -139,6 +139,11 @@ function readRoster(file) {
   return roster;
 }
 
+// A tenant registers any number of names (core provisioning, 5dc07f3e6): public names in `hosts` (login origins) and an
+// operator-chain name in `internalHost` (selects, never a login origin). The roster's `host` is the first public name,
+// else the internal one, so a tenant with only an `internalHost` is keyed too.
+const firstName = spec => spec.hosts?.[0] ?? spec.internalHost;
+
 // Provision every seed tenant not yet in the roster, at most `concurrency`
 // batch calls in flight, and save the roster after each batch.
 async function provisionOwned(config, directory, seed, { concurrency, maxTenants, signal, onRetried }) {
@@ -148,7 +153,7 @@ async function provisionOwned(config, directory, seed, { concurrency, maxTenants
   if (order.size !== seed.length) throw fail('PRIMER_SEED_DUPLICATE');
   for (const spec of seed) {
     const prior = known.get(spec.id);
-    if (prior && prior.host !== spec.hosts?.[0]) throw fail('PRIMER_ROSTER_CONFLICT');
+    if (prior && prior.host !== firstName(spec)) throw fail('PRIMER_ROSTER_CONFLICT');
   }
   const pending = seed.filter(spec => !known.has(spec.id)).slice(0, maxTenants);
   const batches = [];
@@ -179,7 +184,7 @@ async function provisionOwned(config, directory, seed, { concurrency, maxTenants
               const b = row.bootstrap, token = row.outcome === 'created' && credential(b?.accessToken) ? b.accessToken : undefined,
                 signed = ['created', 'existing'].includes(row.outcome) && credential(b?.jwt) && Number.isSafeInteger(b.jwtExpiresAt) ? b.jwt : undefined;
               if (token || signed) {
-                known.set(spec.id, { id: spec.id, host: spec.hosts[0], hosts: spec.hosts, subject: b.subject, ...(token ? { dataToken: token } : {}),
+                known.set(spec.id, { id: spec.id, host: firstName(spec), hosts: spec.hosts || [], ...(spec.internalHost ? { internalHost: spec.internalHost } : {}), subject: b.subject, ...(token ? { dataToken: token } : {}),
                   ...(signed ? { jwt: signed, jwtExpiresAt: b.jwtExpiresAt } : {}),
                   ownerSubject: b.ownerSubject, ...(row.rootSecret ? { rootSecret: row.rootSecret } : {}) });
               } else if (row.outcome === 'existing' || row.outcome === 'created') missing.push(spec.id);

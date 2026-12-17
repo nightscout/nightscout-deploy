@@ -323,6 +323,16 @@ This replaces the template's fixed 1,024-slot renderer input, which could bound
 viewer capacity before the per-IP policy. These are synthetic reference resource
 budgets; the capacity campaign must measure the resulting envelope.
 
+## Roles' peer list (TRUST_PROXY)
+
+Every multitenant role refuses to start without `TRUST_PROXY` (decision `deployment-ingress-peer-list-trust`), and the
+ui and socket edge read it for the same predicate. `prepare.js` writes `NS_TRUST_PROXY` to `.env` and `compose.yaml`
+passes it as `TRUST_PROXY` to the serving roles and the ui: the pinned `--backend-subnet` (where nginx and the socket
+edge connect from); with no pinned subnet the private ranges, which is every container of the internal backend network;
+or the comma list of addresses and CIDRs (or `false`) you set in `NS_TRUST_PROXY` when preparing. It is a separate set
+from `NS_EDGE_TRUSTED_PEERS` below (the peers in front of the edge). `NS_TENANT_RESOLUTION` and `NS_TRUSTED_PEERS` no
+longer exist.
+
 ## Forwarded headers from trusted peers
 
 The edge passes `X-Forwarded-Host` and `X-Forwarded-Proto` to api and realtime only when the

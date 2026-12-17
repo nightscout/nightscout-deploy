@@ -32,6 +32,9 @@ x-serving-env: &serving-env
   NS_REALTIME_INTERNAL_SOCKET: /run/ns-ipc/realtime.sock
   NS_EVALUATOR_INTERNAL_SOCKET: /run/ns-ipc/evaluator.sock
   NS_TENANT_ADMIN_INTERNAL_SOCKET: /run/ns-ipc/tenant-admin.sock
+  # The one peer list (decision deployment-ingress-peer-list-trust): what connects to a role is nginx and the socket
+  # edge on the backend network (networks.js trustProxy). A multitenant role refuses to start without it.
+  TRUST_PROXY: ${NS_TRUST_PROXY:?Run prepare.js first}
 
 services:
   postgres:
@@ -347,6 +350,7 @@ services:
     environment:
       UI_HOSTNAME: 0.0.0.0
       UI_PORT: "1340"
+      TRUST_PROXY: ${NS_TRUST_PROXY:?Run prepare.js first}
       UI_PUBLIC_CONFIG: /run/ns-config/config.json
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:1340/healthz',{signal:AbortSignal.timeout(1500)}).then(async r=>{if(!r.ok||await r.text()!=='ok\\n')process.exitCode=1}).catch(()=>{process.exitCode=1})"]
