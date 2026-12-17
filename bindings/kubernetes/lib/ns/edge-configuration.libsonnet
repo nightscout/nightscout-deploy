@@ -24,10 +24,22 @@ local fields = ['workerProcesses', 'workerConnections'];
   // The edge's own trusted peers (decision deployment-ingress-peer-list-trust): IP addresses or CIDRs
   // whose X-Forwarded-Host/-Proto pass to api and realtime (assets/nginx.conf `geo $edge_trusted_peer`).
   // Absent or empty trusts no peer and the edge clears them. Same rule as Compose edge.js trustedPeers.
+  // Plain Jsonnet (no std.native), so tk and any jsonnet render it. IPv4: four decimal octets 0-255 without leading
+  // zeros, optional /0-32. IPv6: hex digits, ':' and '.', at least one ':' and the first ':' before any '.', optional
+  // /0-128. These are the address sets the earlier regexes (Tanka's regexMatch) accepted.
+  local only(s, set) = std.length([ch for ch in std.stringChars(s) if !std.member(set, ch)]) == 0,
+  local decimal(s, max) = std.length(s) >= 1 && std.length(s) <= std.length(std.toString(max)) && only(s, '0123456789')
+                          && (s == '0' || s[0] != '0') && std.parseInt(s) <= max,
+  local withPrefix(p, max, address) =
+    local parts = std.split(p, '/');
+    address(parts[0]) && (std.length(parts) == 1 || (std.length(parts) == 2 && decimal(parts[1], max))),
+  local v4(a) = local o = std.split(a, '.'); std.length(o) == 4 && std.length([x for x in o if !decimal(x, 255)]) == 0,
+  local v6(a) =
+    local colons = std.findSubstr(':', a), dots = std.findSubstr('.', a);
+    only(a, '0123456789abcdefABCDEF:.') && std.length(colons) > 0 && (std.length(dots) == 0 || colons[0] < dots[0]),
+  local address(p) = std.type(p) == 'string' && (withPrefix(p, 32, v4) || withPrefix(p, 128, v6)),
   local addressList(list, code) =
-    local v4 = '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(/(3[0-2]|[12]?[0-9]))?$';
-    local v6 = '^[0-9a-fA-F:]*:[0-9a-fA-F:.]*(/(12[0-8]|1[01][0-9]|[1-9]?[0-9]))?$';
-    assert std.type(list) == 'array' && std.length([p for p in list if !(std.type(p) == 'string' && (std.native('regexMatch')(v4, p) || std.native('regexMatch')(v6, p)))]) == 0 : code;
+    assert std.type(list) == 'array' && std.length([p for p in list if !address(p)]) == 0 : code;
     list,
   peers(c)::
     addressList(if std.objectHas(c, 'trustedPeers') then c.trustedPeers else [], 'EDGE_TRUSTED_PEERS'),

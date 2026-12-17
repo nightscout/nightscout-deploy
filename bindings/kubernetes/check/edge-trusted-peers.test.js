@@ -35,8 +35,15 @@ test('edge trusted peers render into the geo block only; absent leaves the asset
   assert.match(both.value.edge.config.data['nginx.conf'], /geo \$edge_trusted_peer \{ default 0; 10\.20\.0\.7 1; \}/);
 });
 
+// The address sets (IPv4 octets 0-255 without leading zeros, /0-32; IPv6 hex, ':' and '.', the first ':' before any '.', /0-128).
+const ACCEPTED = ['10.0.0.1', '0.0.0.0/0', '255.255.255.255/32', '10.21.0.0/16', '::', '::1', 'fd00::/64', '::/0', 'ABCD::EF01/128', '::ffff:10.0.0.1', '1:2:3:4:5:6:7:8'];
+const REFUSED = [['10.0.0.1; allow all'], ['example.test'], ['10.0.0.0/33'], ['all'], ['10.0.0.1 1'], [7], '10.0.0.1',
+  ['256.0.0.1'], ['01.2.3.4'], ['1.2.3'], ['1.2.3.4.5'], ['1.2.3.4/05'], ['1.2.3.4/'], ['1.2.3.4//8'], ['fd00::/129'], ['fd00::/012'],
+  ['fe80::1%eth0'], ['a.b:c'], ['G::1'], [''], [' 10.0.0.1'], ['10.0.0.1\n']];
 test('edge trusted peers refuse anything but IP addresses and CIDRs', () => {
-  for (const peers of [['10.0.0.1; allow all'], ['example.test'], ['10.0.0.0/33'], ['all'], ['10.0.0.1 1'], [7], '10.0.0.1']) {
+  const ok = render({ edge: { trustedPeers: ACCEPTED } });
+  assert.equal(ok.status, 0, ok.error);
+  for (const peers of REFUSED) {
     const r = render({ edge: { trustedPeers: peers } });
     assert.notEqual(r.status, 0, JSON.stringify(peers));
     assert.match(r.error, /EDGE_TRUSTED_PEERS/, JSON.stringify(peers));
@@ -72,4 +79,34 @@ test('invariants pass with the peer list and fail when a role loses TRUST_PROXY'
   const ok = invariants({ edge: { rolePeers: ['10.30.0.0/16'] } });
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, /ok   trust-proxy/);
+});
+
+// Plain Jsonnet renders the binding too (the capacity harness and operators without tk): the address check uses no
+// std.native, so the same inputs give tk's output and the same refusals. JSONNET names a Go jsonnet (0.21.0 measured);
+// else a `jsonnet` on PATH that reports the Go implementation; else the test is skipped and says so.
+const plainJsonnet = (() => {
+  for (const bin of [process.env.JSONNET, 'jsonnet'].filter(Boolean)) {
+    const v = spawnSync(bin, ['--version'], { encoding: 'utf8' });
+    if (v.status === 0 && /Go implementation/.test(v.stdout)) return bin;
+  }
+  return null;
+})();
+const plain = overrides => withEnv(overrides, dir => {
+  const r = spawnSync(plainJsonnet, ['-J', path.join(root, 'lib'), 'environments/test/main.jsonnet'], { cwd: dir, encoding: 'utf8', maxBuffer: 64 << 20 });
+  return { status: r.status, error: r.stderr, value: r.status === 0 ? JSON.parse(r.stdout) : null };
+});
+test('plain jsonnet renders the peer lists as tk does and refuses the same inputs', { skip: plainJsonnet ? false : 'no Go jsonnet: set JSONNET' }, () => {
+  for (const overrides of [{}, { edge: { trustedPeers: ACCEPTED, rolePeers: ['10.30.0.0/16', 'fd00::/64'] } }]) {
+    const p = plain(overrides), t = render(overrides);
+    assert.equal(p.status, 0, p.error);
+    assert.equal(t.status, 0, t.error);
+    assert.deepEqual(p.value, t.value);
+  }
+  for (const peers of REFUSED) {
+    const r = plain({ edge: { trustedPeers: peers } });
+    assert.notEqual(r.status, 0, JSON.stringify(peers));
+    assert.match(r.error, /EDGE_TRUSTED_PEERS/, JSON.stringify(peers));
+  }
+  const missing = plain({ edge: { rolePeers: null } });
+  assert.match(missing.error, /EDGE_ROLE_PEERS_REQUIRED/);
 });
