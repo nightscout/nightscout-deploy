@@ -6,7 +6,7 @@
 const fs = require('node:fs'), http = require('node:http');
 const [rosterFile, outFile] = process.argv.slice(2);
 const roster = JSON.parse(fs.readFileSync(rosterFile, 'utf8'));
-const one = roster.tenants.find(r => (r.hosts || []).includes('t-0001.internal'));
+const one = roster.tenants.find(r => [...(r.hosts || []), r.internalHost].includes('t-0001.internal'));
 const two = roster.tenants.find(r => (r.hosts || []).includes('two.example.test'));
 const get = (port, path, headers) => new Promise(resolve => {
   const req = http.get({ host: port === 1337 ? 'api' : 'realtime', port, path, headers, agent: false, timeout: 10000 }, res => {

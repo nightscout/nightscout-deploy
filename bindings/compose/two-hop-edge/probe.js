@@ -12,7 +12,7 @@ const ca = fs.readFileSync(caFile);
 const TLS = process.env.TWO_HOP_TLS, EDGE = process.env.TWO_HOP_EDGE, EXPECT = process.env.TWO_HOP_EXPECT === 'pile' ? 'pile' : 'ruling';
 // Whether the binding edge trusts hop 2 (two-hop.sh TWO_HOP_EDGE_TRUST): `lookup` and the `edge-subnet` red control do,
 // so the forwarded routes deliver X-Forwarded-Host/Proto to the roles; `none` clears them as the first run's edge did.
-const EDGE_TRUST = process.env.TWO_HOP_EDGE_TRUST || 'lookup', FORWARDED_REACH = EDGE_TRUST !== 'none';
+const EDGE_TRUST = process.env.TWO_HOP_EDGE_TRUST || 'lookup';
 const LIVE_MS = 45000, STEP_MS = 10000;
 
 // Routes: where the client connects. The TLS listeners select the lookup's behaviour: Host rewritten to the internal
@@ -33,7 +33,7 @@ const ROUTES = {
 const TENANTS = [
   { label: 'one', public: 'one.example.test', registered: 't-0001.internal', internalRegistered: true, publicRegistered: false },
   { label: 'two', public: 'two.example.test', registered: 'two.example.test', internalRegistered: false, publicRegistered: true }
-].map(t => ({ ...t, row: roster.tenants.find(r => (r.hosts || [r.host]).includes(t.registered)) }));
+].map(t => ({ ...t, row: roster.tenants.find(r => [...(r.hosts || []), r.internalHost, r.host].includes(t.registered)) }));
 for (const t of TENANTS) if (!t.row) throw new Error('roster has no tenant for ' + t.registered);
 const hostFor = (route, t) => route.hostHeader === 'registered' ? t.registered : t.public;
 const originFor = (route, t) => (route.secure ? 'https://' : 'http://') + hostFor(route, t);
@@ -79,6 +79,9 @@ const auth = t => t.row.dataToken ? { query: 'token=' + encodeURIComponent(t.row
 // (GET /api/v2/authorization/request/:accessToken). The raw legacy access token sent as `token` is refused by
 // multitenant realtime (REALTIME_PRIME_REFUSED:REALTIME_CLIENT_DENIED, measured 2026-12-17).
 const credential = t => ({ token: t.row.jwt });
+// The raw legacy access token a native client (AndroidAPS, LoopFollow) sends as `secret`; sent as `token` a single site
+// refuses it too (REALTIME-ORIGIN, 2026-12-17), so only `secret` is a row. The client name `native-secret` marks these rows.
+const rawSecret = t => ({ secret: t.row.dataToken });
 
 async function restRead(route, t, h) {
   const a = auth(t); const res = await request(route, t, 'GET', '/api/v1/entries.json?count=1&' + a.query, { ...h, ...a.header });
@@ -97,7 +100,7 @@ const liveCheck = (frame, mills) => Array.isArray(frame?.sgvs) && frame.sgvs.som
 
 // One Socket.IO session on one transport: open, connect '/', authorize, first dataUpdate and, when asked, the live
 // update carrying the entry `write()` stores.
-async function socketSession(route, t, h, transport, write) {
+async function socketSession(route, t, h, transport, write, credentialOf = credential) {
   const r = { transport, handshake: null, connect: null, authorize: null, firstUpdate: false, live: null };
   const base = '/socket.io/?EIO=4&transport=';
   const events = []; let ackResolve, wake = () => {};
@@ -117,7 +120,7 @@ async function socketSession(route, t, h, transport, write) {
   });
   const authorize = async send => {
     const ack = new Promise(resolve => { ackResolve = resolve; setTimeout(() => resolve(undefined), STEP_MS); });
-    await send('420' + JSON.stringify(['authorize', { client: 'web', ...credential(t), history: 1 }]));
+    await send('420' + JSON.stringify(['authorize', { client: 'web', ...credentialOf(t), history: 1 }]));
     return describeAck(await ack);
   };
   let close = () => {};
@@ -190,17 +193,19 @@ const directWrite = t => () => restWrite(ROUTES.direct, t, {}, Date.now());
 // the binding's edge passes the last hop's forwarded headers through. Forwarded headers never select the tenant: a
 // route whose Host does not resolve is refused first. `pile` is the check before that fix (the Origin against the
 // socket's own scheme and Host).
-// With the edge trusting hop 2, the forwarded routes deliver X-Forwarded-Host to the roles; on the pile the resolver
-// refuses any X-Forwarded-Host in direct-alias mode (TENANT_PROXY_UNTRUSTED), so `pile` expects every row there refused.
+// Since core 5dc07f3e6 the pile applies the ruling in every role (Host selects; X-Forwarded-Host from a TRUST_PROXY peer
+// never selects and is refused only when it names another tenant), so the forwarded routes are served as their Host says
+// and the `pile` column no longer differs from `ruling`; both columns stay in the verdict so a core that drifts shows.
+// The red control (roles TRUST_PROXY=false, two-hop.sh TWO_HOP_ROLE_TRUST=none) makes the edge's forwarded headers come
+// from an untrusted peer: every forwarded row is refused, and the verdict is RED.
 // The spoof control (`direct-fwd`) expects what `direct` gets under both: the edge clears an untrusted peer's headers.
 function expected(routeName, t, client, kind, EXPECT) {
   const route = ROUTES[routeName];
   const resolves = routeName.startsWith('direct') || (routeName.startsWith('rewrite') ? t.internalRegistered : t.publicRegistered);
   if (!resolves) return 'refused';
-  if (EXPECT === 'pile' && route.forwarded && FORWARDED_REACH) return 'refused';
   const live = kind === 'polling' || kind === 'websocket';
   if (!live) return ['native', 'browser-sfs', 'browser-plain'].includes(client) ? 'ok' : 'any'; // token REST from another page: recorded, not judged
-  if (client === 'native') return 'ok';
+  if (client === 'native' || client === 'native-secret') return 'ok';
   if (EXPECT === 'pile') {
     if (client === 'browser-sfs' || client === 'browser-plain') return routeName.startsWith('direct') ? 'ok' : 'refused';
     return client === 'cross-no-origin' ? 'ok' : 'refused';
@@ -225,6 +230,13 @@ function expected(routeName, t, client, kind, EXPECT) {
       rows.push({ route: routeName, tenant: t.label, client, kind: transport, ok, handshake: s.handshake, connect: s.connect, authorize: s.authorize,
         firstUpdate: s.firstUpdate, live: s.live, events: s.events, pollStop: s.pollStop });
     }
+  }
+  // Raw access token as `secret` on a native client's socket, every route (no live write: the authorize and first update).
+  for (const [routeName, route] of Object.entries(ROUTES)) for (const t of TENANTS) for (const transport of ['polling', 'websocket']) {
+    if (!t.row.dataToken) continue;
+    const s = await socketSession(route, t, CLIENTS.native(route, t), transport, undefined, rawSecret);
+    rows.push({ route: routeName, tenant: t.label, client: 'native-secret', kind: transport, ok: !!(s.handshake?.ok && s.connect?.ok && s.authorize?.ok),
+      handshake: s.handshake, connect: s.connect, authorize: s.authorize, firstUpdate: s.firstUpdate, events: s.events, pollStop: s.pollStop });
   }
   for (const row of rows) {
     const t = TENANTS.find(x => x.label === row.tenant);

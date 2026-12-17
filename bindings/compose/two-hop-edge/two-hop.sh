@@ -11,11 +11,13 @@
 # Environment (defaults): TWO_HOP_CORE_REPO (the official core clone), TWO_HOP_HOME (private state, credentials:
 # scratch/two-hop-lab-20261217), TWO_HOP_OUT (evidence, no credentials: artifacts/two-hop-lab-20261217/runs),
 # TWO_HOP_PORT (18617, the binding's loopback publication), TWO_HOP_EXPECT (ruling: the verdict compares every row
-# with the 2026-12-17 origin ruling; pile: with the origin check as it is before that fix), TWO_HOP_EDGE_TRUST (lookup:
+# with the 2026-12-17 origin ruling; pile: with the pile's check, which since core 5dc07f3e6 is the same rows), TWO_HOP_EDGE_TRUST (lookup:
 # the binding edge's NS_EDGE_TRUSTED_PEERS is hop 2's address, so the forwarded routes deliver X-Forwarded-Host/Proto
 # to the roles; none: no trusted peer, the edge clears them, the first run's edge; edge-subnet: a red control that
-# trusts every peer on the edge network, the probe's direct client included), TWO_HOP_BACKEND_SUBNET and
-# TWO_HOP_EDGE_SUBNET (10.217.17.0/24, 10.217.18.0/24: pinned /24s so hop 2 has a fixed address, .250 of the edge
+# trusts every peer on the edge network, the probe's direct client included), TWO_HOP_ROLE_TRUST (backend: the
+# roles' TRUST_PROXY is the pinned backend subnet, where nginx and socket-edge sit, prepare.js's own value; none: the
+# red control, roles started with TRUST_PROXY=false so the edge's forwarded headers come from an untrusted peer),
+# TWO_HOP_BACKEND_SUBNET and TWO_HOP_EDGE_SUBNET (10.217.17.0/24, 10.217.18.0/24: pinned /24s so hop 2 has a fixed address, .250 of the edge
 # subnet). The trust and subnets are prepared once per core commit: `clean` before changing them.
 set -euo pipefail
 W=/mnt/data/nightscout-workspace
@@ -27,6 +29,8 @@ TWO_HOP_OUT=${TWO_HOP_OUT:-$W/artifacts/two-hop-lab-20261217/runs}
 TWO_HOP_PORT=${TWO_HOP_PORT:-18617}
 TWO_HOP_EXPECT=${TWO_HOP_EXPECT:-ruling}
 TWO_HOP_EDGE_TRUST=${TWO_HOP_EDGE_TRUST:-lookup}
+TWO_HOP_ROLE_TRUST=${TWO_HOP_ROLE_TRUST:-backend}
+case "$TWO_HOP_ROLE_TRUST" in backend) role_trust= ;; none) role_trust=false ;; *) echo "TWO_HOP_ROLE_TRUST must be backend or none" >&2; exit 64 ;; esac
 TWO_HOP_BACKEND_SUBNET=${TWO_HOP_BACKEND_SUBNET:-10.217.17.0/24}
 TWO_HOP_EDGE_SUBNET=${TWO_HOP_EDGE_SUBNET:-10.217.18.0/24}
 [[ "$TWO_HOP_EDGE_SUBNET" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.0/24$ ]] || { echo "TWO_HOP_EDGE_SUBNET must be a /24" >&2; exit 64; }
@@ -51,11 +55,11 @@ setup() {
   [ -d "$overlay" ] || "$DEPLOY/tools/compose-overlay.sh" "$TWO_HOP_CORE_REPO" "$overlay" "$commit" >/dev/null
   [ "$(git -C "$overlay" rev-parse HEAD)" = "$commit" ] || { echo "overlay $overlay is not at $commit" >&2; exit 1; }
   if [ ! -f "$mt/.env" ]; then
-    (cd "$mt" && NS_EDGE_TRUSTED_PEERS="$edge_peers" node prepare.js --port "$TWO_HOP_PORT" --project "$project" --state "$state" \
+    (cd "$mt" && NS_EDGE_TRUSTED_PEERS="$edge_peers" ${role_trust:+NS_TRUST_PROXY=$role_trust} node prepare.js --port "$TWO_HOP_PORT" --project "$project" --state "$state" \
       --backend-subnet "$TWO_HOP_BACKEND_SUBNET" --edge-subnet "$TWO_HOP_EDGE_SUBNET" >/dev/null && echo "NS_DEMO_IMAGE=$app" >> .env)
-    echo "$TWO_HOP_EDGE_TRUST $edge_peers" > "$tree/edge-trust"
+    echo "$TWO_HOP_EDGE_TRUST $edge_peers $TWO_HOP_ROLE_TRUST" > "$tree/edge-trust"
   fi
-  [ "$(cat "$tree/edge-trust")" = "$TWO_HOP_EDGE_TRUST $edge_peers" ] || { echo "prepared with edge trust '$(cat "$tree/edge-trust")'; clean first" >&2; exit 1; }
+  [ "$(cat "$tree/edge-trust")" = "$TWO_HOP_EDGE_TRUST $edge_peers $TWO_HOP_ROLE_TRUST" ] || { echo "prepared with edge trust '$(cat "$tree/edge-trust")'; clean first" >&2; exit 1; }
   grep -qF "geo \$edge_trusted_peer { default 0;${edge_peers:+ $edge_peers 1;} }" "$state/edge/nginx.conf" || { echo "edge configuration does not carry the selected trust" >&2; exit 1; }
   if ! docker image inspect "$app" >/dev/null 2>&1; then
     log "building $app"
@@ -70,17 +74,18 @@ setup() {
     openssl x509 -req -in "$t/edge.csr" -CA "$t/ca.crt" -CAkey "$t/ca.key" -CAcreateserial -days 7 -extfile "$t/ext" -out "$t/edge.crt" 2>/dev/null
     chmod 644 "$t"/*.crt "$t/edge.key"
   fi
+  grep -qE "^NS_TRUST_PROXY=${role_trust:-$TWO_HOP_BACKEND_SUBNET}\$" "$mt/.env" || { echo "prepared roles' TRUST_PROXY is not the selected one" >&2; exit 1; }
   log "setup done: core $commit, deploy $deploy, image $app, edge trust $TWO_HOP_EDGE_TRUST (${edge_peers:-no peer})"
 }
 
 up() {
   binding up > "$tree/up.log" 2>&1 || { tail -30 "$tree/up.log" >&2; exit 1; }
   # Two synthetic tenants. Hop 2 maps each public name to an internal name (lab/hosts.map). Tenant one is behind an
-  # operator's lookup chain: it registers only its internal name. Tenant two is a direct deployment: it registers only
+  # operator's lookup chain: it registers only its internal name, as internalHost (it selects, it is never a login origin). Tenant two is a direct deployment: it registers only
   # its public name, so its internal name (t-0002.internal) resolves nowhere.
   if [ ! -s "$state/primer/tenants.json" ]; then
     local ids; ids=$(cd "$mt" && node -e 'console.log(JSON.stringify(require("./demo-tenants").tenantIds(2)))')
-    jq --argjson ids "$ids" '. + {seed: [{id: $ids[0], hosts: ["t-0001.internal"], issueRootSecret: true},
+    jq --argjson ids "$ids" '. + {seed: [{id: $ids[0], internalHost: "t-0001.internal", issueRootSecret: true},
       {id: $ids[1], hosts: ["two.example.test"], issueRootSecret: true}]}' "$state/primer/config.json" > "$state/primer/lab-config.json"
     compose --profile ops run --rm --no-deps -e NS_PRIMER_CONFIG=/run/ns-primer/lab-config.json primer node deploy/multitenant/prime.js provision > "$tree/provision.json"
     log "provisioned: $(cat "$tree/provision.json")"
@@ -103,8 +108,8 @@ probe() {
   test ! -e "$out" || { echo "exists: $out" >&2; exit 1; }
   mkdir -p "$out"
   jq -n --arg core "$commit" --arg deploy "$deploy" --arg app "$(docker image inspect --format '{{.Id}}' "$app")" --arg expect "$TWO_HOP_EXPECT" \
-    --arg node "$(docker run --rm --entrypoint node "$app" --version)" --arg trust "$TWO_HOP_EDGE_TRUST" --arg peers "$edge_peers" \
-    '{core:$core, deploy:$deploy, appImage:$app, node:$node, expect:$expect, edgeTrust:$trust, edgeTrustedPeers:$peers}' > "$out/run.json"
+    --arg node "$(docker run --rm --entrypoint node "$app" --version)" --arg trust "$TWO_HOP_EDGE_TRUST" --arg peers "$edge_peers" --arg roles "$TWO_HOP_ROLE_TRUST" \
+    '{roleTrust:$roles, core:$core, deploy:$deploy, appImage:$app, node:$node, expect:$expect, edgeTrust:$trust, edgeTrustedPeers:$peers}' > "$out/run.json"
   local since rc=0; since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   docker run --rm --network "$edge_net" --user "$(id -u):$(id -g)" -v "$LAB:/lab:ro" -v "$state/primer/tenants.json:/run/roster.json:ro" \
     -v "$tree/lab/tls/ca.crt:/run/ca.crt:ro" -v "$out:/out" -e TWO_HOP_EXPECT="$TWO_HOP_EXPECT" -e TWO_HOP_EDGE_TRUST="$TWO_HOP_EDGE_TRUST" \

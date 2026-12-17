@@ -19,14 +19,16 @@ client --TLS--> hop 1: TLS terminator --> hop 2: hostname lookup --> binding edg
   hop 2 has a fixed address (`.250` of the edge subnet), and with `NS_EDGE_TRUSTED_PEERS` set by `TWO_HOP_EDGE_TRUST`:
   `lookup` (default: hop 2 is the edge's one trusted peer, so the `-fwd` routes deliver `X-Forwarded-Host`/`-Proto`
   to api and realtime), `none` (no trusted peer: the edge clears them, as it did for the first run), `edge-subnet` (a
-  red control: every peer on the edge network is trusted, the probe's direct client included). Trust and subnets are
-  prepared once per core commit; `clean` before changing them.
+  red control: every peer on the edge network is trusted, the probe's direct client included). The roles' own peer
+  list is `TRUST_PROXY`, which `prepare.js` sets to the pinned backend subnet (where nginx and socket-edge sit);
+  `TWO_HOP_ROLE_TRUST=none` is the red control, roles started with `TRUST_PROXY=false`, so the edge's forwarded
+  headers come from an untrusted peer. Trust and subnets are prepared once per core commit; `clean` before changing them.
 
 Two synthetic tenants:
 
 | tenant | registered hosts | stands for |
 |---|---|---|
-| one | `t-0001.internal` only | a site behind an operator's lookup chain: multitenant keeps no copy of public names |
+| one | `t-0001.internal` only, as `internalHost` (kind internal: it selects, it is never a login origin) | a site behind an operator's lookup chain: multitenant keeps no copy of public names |
 | two | `two.example.test` only | a direct deployment; its internal name `t-0002.internal` is registered nowhere |
 
 So the routes give the three cases: **(a)** rewrite, tenant one (internal name registered); **(b)** rewrite, tenant
@@ -35,7 +37,7 @@ name registered). Keep with tenant one is refused for the same reason as (b). Th
 `Host` = the registered name) is a diagnostic: it shows what the roles do without the TLS hop. The `direct-fwd`
 route is the spoof control: the same client, which is not the edge's trusted peer, adds `X-Forwarded-Host` (the
 other tenant's public name) and `X-Forwarded-Proto: https`; the edge must clear them, so every row is expected as on
-`direct` (on the pile a role that received the header would refuse with `TENANT_PROXY_UNTRUSTED`).
+`direct` (a role that received the header from an untrusted peer would refuse with `TENANT_PROXY_UNTRUSTED`).
 
 ## Clients
 
@@ -77,8 +79,8 @@ reads it as it goes.
 
 `verdict.txt` has one row per route, tenant, client and kind, the measured outcome, and two expectations:
 
-- **pile**: the realtime origin check before the 2026-12-17 ruling (`lib/server/realtime/protocol.js` `origin()`: the
-  `Origin` must equal the socket's own scheme and `Host`; no `Origin` passes).
+- **pile**: the pile's check at core `5dc07f3e6`, which applies the ruling in every role, so it equals the ruling column
+  (the column is kept so a core that drifts shows as a mismatch).
 - **ruling**: multitenant realtime applies single-site `lib/server/socket-origin.js` with the deployment's
   `TRUST_PROXY` peers: from a trusted peer, `X-Forwarded-Host` and `X-Forwarded-Proto` give the public origin the
   browser `Origin` must match; `Sec-Fetch-Site: same-origin` is accepted; `same-site` and `cross-site` are refused;
@@ -86,13 +88,14 @@ reads it as it goes.
   tenant (behind a chain that rewrites `Host`, the tenant resolves from the internal name). With the edge trusting
   hop 2, `browser-plain` on the `-fwd` routes is expected to work.
 
-With `TWO_HOP_EDGE_TRUST` other than `none`, the **pile** expectation for the `-fwd` routes is every row refused: the
-headers reach the roles, and the pile's resolver refuses any `X-Forwarded-Host` in `direct-alias` mode.
+The `-fwd` routes are served as their `Host` says: a forwarded host from a `TRUST_PROXY` peer never selects the tenant
+and is refused only when it names another tenant. Rows `native-secret` send the tenant's raw access token as `secret` on a
+native socket (a raw token sent as `token` is refused on a single site too, so it is not a row).
 
 Every route whose `Host` does not resolve is expected refused under both. REST from another page is recorded, not
 judged (a token-bearing request is not an ambient-authority request). An authorized socket that receives no live
-update fails its row. The exit status and the last line follow `TWO_HOP_EXPECT` (default `ruling`): **RED on the
-current pile is the expected state** until the origin fix lands; GREEN under `ruling` is the fix's gate.
+update fails its row. The exit status and the last line follow `TWO_HOP_EXPECT` (default `ruling`): GREEN under both
+columns is the gate for the deploy binding on the pile; the red control (`TWO_HOP_ROLE_TRUST=none`) must be RED.
 
 Measured cells read: `ok 200`; `NO 404 TENANT_REFUSED`; `NO handshake 403 4 Forbidden` (Engine.IO refused the
 handshake: on the pile, the origin check or tenant admission); `NO handshake 400 Forbidden` (the same refusal on a
@@ -110,20 +113,10 @@ refusal and disconnect codes) and `forwarded.txt`.
   $edge_trusted_peer`, since 2026-12-17; before, it cleared them for every peer, so the first run's `-fwd` and plain
   routes measured the same). The fixed-realtime-worker socket edge routes by `Host` and forwards them unchanged
   (before, it answered 421).
-- Once they reach the roles, the pile refuses them: core's registry resolver in `direct-alias` mode with no trusted-proxy
-  predicate refuses any `X-Forwarded-Host` (`lib/tenant-registry/resolver.js`, `TENANT_PROXY_UNTRUSTED`), and with a
-  trusted peer `direct-alias` selects the tenant **by** `X-Forwarded-Host`. The ruling needs the opposite: `Host`
-  selects, the forwarded headers only describe the public origin (the resolver's `canonical-internal` mode already
-  treats a well-formed unknown `X-Forwarded-Host` as non-authoritative metadata).
-
-So the ruling's end state needs the deployment change (done) and a core change (resolution ignores them for
-selection; realtime's origin policy reads them from a `TRUST_PROXY` peer), not the realtime origin check alone.
-
-`canonical-internal` mode (the tenant registers its internal name as kind `internal`) cannot be run on the pile
-through this binding: admin provisioning takes no resolution mode from the deployment settings, so it refuses an
-`internalHost`; realtime's registry resolver is always `direct-alias` with no trusted-peer predicate; the ui and the
-socket edge (`ui-registry.js`) resolve in `direct-alias` only; and the primer roster keys a tenant by its first public
-host. The lab therefore registers tenant one's internal name as its only alias, as the first run did.
+- Once they reach the roles (core `5dc07f3e6`): `Host` selects among every registered name; from a `TRUST_PROXY` peer
+  `X-Forwarded-Host` never selects and is refused only when it names another tenant; from any other peer it is refused
+  (`TENANT_PROXY_UNTRUSTED`). A role without `TRUST_PROXY` does not start; `prepare.js` sets it (`networks.js trustProxy`),
+  and the ui reads it for the same predicate (`ui-registry.js`).
 
 ## Limits
 
