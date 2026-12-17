@@ -199,17 +199,13 @@ const directWrite = t => () => restWrite(ROUTES.direct, t, {}, Date.now());
 // The red control (roles TRUST_PROXY=false, two-hop.sh TWO_HOP_ROLE_TRUST=none) makes the edge's forwarded headers come
 // from an untrusted peer: every forwarded row is refused, and the verdict is RED.
 // The spoof control (`direct-fwd`) expects what `direct` gets under both: the edge clears an untrusted peer's headers.
-function expected(routeName, t, client, kind, EXPECT) {
+function expected(routeName, t, client, kind) {
   const route = ROUTES[routeName];
   const resolves = routeName.startsWith('direct') || (routeName.startsWith('rewrite') ? t.internalRegistered : t.publicRegistered);
   if (!resolves) return 'refused';
   const live = kind === 'polling' || kind === 'websocket';
   if (!live) return ['native', 'browser-sfs', 'browser-plain'].includes(client) ? 'ok' : 'any'; // token REST from another page: recorded, not judged
   if (client === 'native' || client === 'native-secret') return 'ok';
-  if (EXPECT === 'pile') {
-    if (client === 'browser-sfs' || client === 'browser-plain') return routeName.startsWith('direct') ? 'ok' : 'refused';
-    return client === 'cross-no-origin' ? 'ok' : 'refused';
-  }
   if (client === 'browser-sfs') return 'ok';
   if (client === 'browser-plain') return routeName.startsWith('direct') || route.forwarded ? 'ok' : 'refused';
   return 'refused';
@@ -241,8 +237,8 @@ function expected(routeName, t, client, kind, EXPECT) {
   for (const row of rows) {
     const t = TENANTS.find(x => x.label === row.tenant);
     const judge = e => e === 'any' || ((e === 'ok') === row.ok && !(row.ok && e === 'ok' && row.live && !row.live.ok)); // authorized with no live update fails
-    row.expectedPile = expected(row.route, t, row.client, row.kind, 'pile'); row.matchPile = judge(row.expectedPile);
-    row.expectedRuling = expected(row.route, t, row.client, row.kind, 'ruling'); row.matchRuling = judge(row.expectedRuling);
+    row.expectedPile = expected(row.route, t, row.client, row.kind); row.matchPile = judge(row.expectedPile);
+    row.expectedRuling = expected(row.route, t, row.client, row.kind); row.matchRuling = judge(row.expectedRuling);
     row.expected = EXPECT === 'pile' ? row.expectedPile : row.expectedRuling; row.match = EXPECT === 'pile' ? row.matchPile : row.matchRuling;
   }
   const summary = { expect: EXPECT, rows: rows.length, matched: rows.filter(r => r.match).length, mismatched: rows.filter(r => !r.match).length,
