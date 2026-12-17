@@ -5,6 +5,8 @@ local nightscout = import 'ns/nightscout.libsonnet';
 nightscout.new({
   namespace: 'nightscout-preview',
   sourceCommit: std.extVar('NS_SOURCE_COMMIT'),
+  // The roles' TRUST_PROXY: the cluster's Pod CIDR (the edge and socket-edge Pods connect to the roles).
+  edge: { rolePeers: ['10.244.0.0/16'] },
   images: {
     // Explicit artifact input. The historical stock image cannot run maintained CDC.
     postgres: std.extVar('NS_PGSTREAM_POSTGRES_IMAGE'),

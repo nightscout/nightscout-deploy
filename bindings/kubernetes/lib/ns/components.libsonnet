@@ -91,6 +91,7 @@
               { name: key + '_HOSTNAME', value: '0.0.0.0' }, { name: key + '_PORT', value: publicPorts[role] },
            ] else [])
         + (if std.member(['api', 'tenant-admin'], role) then [{ name: 'NS_VAULT_ADDR', value: 'https://vault:8200' }] else [])
+        + (if std.member(['api', 'realtime', 'tenant-admin'], role) then [{ name: 'TRUST_PROXY', value: (import 'edge-configuration.libsonnet').trustProxy(c.edge) }] else [])
         + (if agent then [raw.roleTemplate.agent.env] else [])
         // Deployment signing secret (decision deployment-signing-secret): the one Secret
         // ns-signing-secret, mounted into the roles that issue tokens.

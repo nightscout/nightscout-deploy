@@ -48,3 +48,28 @@ test('invariants project the trusted peers from the inventory and pass the rende
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /ok   edge-configuration/);
 });
+
+// The roles' own peer list (`edge.rolePeers` -> TRUST_PROXY): required, separate from `trustedPeers`.
+const envOf = (value, role) => { const c = value.components[role]; const w = c.statefulset || c.deployment; return w.spec.template.spec.containers.find(x => x.name === role).env; };
+test('edge.rolePeers renders TRUST_PROXY on api, realtime, tenant-admin and ui only; it is required and addresses only', () => {
+  const r = render({ edge: { rolePeers: ['10.30.0.0/16', '10.31.0.7'] } });
+  assert.equal(r.status, 0, r.error);
+  for (const role of ['api', 'realtime', 'tenant-admin']) assert.deepEqual(envOf(r.value, role).filter(e => e.name === 'TRUST_PROXY'), [{ name: 'TRUST_PROXY', value: '10.30.0.0/16,10.31.0.7' }], role);
+  assert.deepEqual(envOf(r.value, 'evaluator').filter(e => e.name === 'TRUST_PROXY'), []);
+  assert.equal(r.value.ui.deployment.spec.template.spec.containers[0].env.find(e => e.name === 'TRUST_PROXY').value, '10.30.0.0/16,10.31.0.7');
+  assert.equal(r.value.edge.config.data['nginx.conf'], asset, 'the edge geo block is the other list and is unchanged');
+  for (const peers of [[], ['example.test'], ['10.0.0.0/33'], 'false']) {
+    const bad = render({ edge: { rolePeers: peers } });
+    assert.notEqual(bad.status, 0, JSON.stringify(peers));
+    assert.match(bad.error, /EDGE_ROLE_PEERS/, JSON.stringify(peers));
+  }
+  const missing = render({ edge: { rolePeers: null } });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.error, /EDGE_ROLE_PEERS_REQUIRED/);
+});
+
+test('invariants pass with the peer list and fail when a role loses TRUST_PROXY', () => {
+  const ok = invariants({ edge: { rolePeers: ['10.30.0.0/16'] } });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /ok   trust-proxy/);
+});

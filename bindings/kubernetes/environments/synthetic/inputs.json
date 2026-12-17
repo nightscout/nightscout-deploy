@@ -16,5 +16,10 @@
     {
       "name": "synthetic-registry-reference"
     }
-  ]
+  ],
+  "edge": {
+    "rolePeers": [
+      "10.244.0.0/16"
+    ]
+  }
 }

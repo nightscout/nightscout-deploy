@@ -125,5 +125,10 @@
         "ephemeral-storage": "64Mi"
       }
     }
+  },
+  "edge": {
+    "rolePeers": [
+      "10.244.0.0/16"
+    ]
   }
 }

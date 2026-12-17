@@ -62,6 +62,14 @@ size limit of its own. Images built from a deploy commit before the slice-count 
 their fixed bound (8, 32 or 42) when the socket-edge starts, so a K above the image's old bound needs an image built from a
 deploy commit that includes the removal.
 
+## Roles' peer list (`edge.rolePeers`)
+
+`edge.rolePeers` is required: a non-empty list of IP addresses or CIDRs, rendered as `TRUST_PROXY` on api, realtime,
+tenant-admin and the ui (the socket-edge runs the ui container) because every multitenant role refuses to start without
+it (decision `deployment-ingress-peer-list-trust`). List what connects to the roles, the edge nginx and socket-edge
+Pods: the cluster's Pod CIDR, or their pinned addresses. It is a separate set from `edge.trustedPeers` below.
+`check/invariants.js` (`trust-proxy`) reads it back from the inventory and the rendered containers.
+
 ## Edge: forwarded headers from trusted peers
 
 `edge.trustedPeers` (a list of IP addresses or CIDRs, absent by default) names the peers in front of the

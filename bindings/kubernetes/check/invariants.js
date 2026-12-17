@@ -104,6 +104,20 @@ function checks (all, inventory, composeDir, envMain) {
     if(maps.length!==1 || !require('node:util').isDeepStrictEqual(maps[0].data,{'nginx.conf':projected}) || maps[0].binaryData)fail('EDGE_CONFIGMAP_CHANGED');
   });
 
+  // The roles' one peer list (decision deployment-ingress-peer-list-trust): core refuses to start a multitenant role
+  // without TRUST_PROXY, so every serving container carries the inventory's value, and no retired setting is set.
+  run('trust-proxy', fail => {
+    const peers = inventory.trustProxy, net = require('node:net');
+    if (!Array.isArray(peers) || !peers.length || peers.some(p => { if (typeof p !== 'string') return true; const [a, b, x] = p.split('/'), f = net.isIP(a); return !f || x !== undefined || (b !== undefined && (!/^(?:0|[1-9][0-9]{0,2})$/.test(b) || Number(b) > (f === 4 ? 32 : 128))); })) { fail('TRUST_PROXY_PEERS'); return; }
+    const want = peers.join(','), seen = new Set();
+    for (const w of workloads) for (const c of containersOf(podSpec(w))) {
+      const env = c.env || [], value = env.find(e => e.name === 'TRUST_PROXY');
+      if (env.some(e => e.name === 'NS_TENANT_RESOLUTION' || e.name === 'NS_TRUSTED_PEERS')) fail(id(w) + '/' + c.name + ' sets a retired tenant-resolution setting');
+      if (['api', 'realtime', 'tenant-admin', 'ui'].includes(c.name)) { seen.add(c.name); if (value?.value !== want) fail(id(w) + '/' + c.name + ' TRUST_PROXY is ' + JSON.stringify(value?.value) + ', not the inventory peer list'); }
+    }
+    for (const role of ['api', 'realtime', 'tenant-admin', 'ui']) if (!seen.has(role)) fail('no ' + role + ' container carries TRUST_PROXY');
+  });
+
   run('admin-not-public', fail => {
     if (all.some(m => m.kind === 'Ingress')) fail('an Ingress is rendered; the consumer entry is the edge Service only');
     for (const svc of services) {
