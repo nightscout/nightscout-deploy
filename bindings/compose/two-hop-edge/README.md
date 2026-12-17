@@ -59,7 +59,8 @@ bindings/compose/two-hop-edge/two-hop.sh clean <core commit> [images]    # conta
 
 `run` = `setup` (core worktree overlaid with this binding, prepare, build the image `two-hop-demo:<core>-<deploy>`,
 lab CA) + `up` (binding roles, the two tenants, the hops) + `probe`. A second probe against a running stack is
-`two-hop.sh probe <commit> <label>` (about 6 minutes). Private state and credentials go to `TWO_HOP_HOME`; evidence
+`two-hop.sh probe <commit> <label>` (about 70 s, 61 s of it waiting for realtime's minute log; the whole `run` took
+about 2.5 minutes on the workstation with the image cached). Private state and credentials go to `TWO_HOP_HOME`; evidence
 (no credentials, no tokens, no sids) to `TWO_HOP_OUT/<core>/<label>/`. Do not edit `two-hop.sh` while it runs: bash
 reads it as it goes.
 
@@ -86,8 +87,8 @@ handshake: on the pile, the origin check or tenant admission); `NO handshake 400
 websocket upgrade); `NO authorize <code>`; `ok +update +live`.
 
 Alongside: `results.json` (every row with handshake, connect and acknowledgement detail), `hop1-tls.log` and
-`hop2-lookup.log` (host, path without query, status), `realtime-refusals.txt` (realtime's refusal counters, when its
-metrics listener answers) and `forwarded.txt`.
+`hop2-lookup.log` (host, path without query, status), `realtime-refusals.txt` (realtime's once-a-minute log of handshake
+refusal and disconnect codes) and `forwarded.txt`.
 
 ## Finding the lab exposes: forwarded headers never reach the roles
 
