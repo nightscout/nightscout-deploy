@@ -42,7 +42,7 @@ function prepare (args) {
   const realtime = require('./realtime-workers'), evaluator = require('./evaluator-workers');
   const { realtime: selectedRealtime, evaluator: selectedEvaluator } = roles();
   const diagnostics = require('./diagnostics').selection();
-  require('./edge').policy();
+  require('./edge').policy(); require('./edge').trustedPeers();
   const isolation = require('./clinical-isolation');
   const clinicalIsolation = isolation.selection(process.env, { budget: isolation.connectionBudget({ apiReplicas,
     realtimeWorkers: selectedRealtime?.workers ?? 1, evaluatorWorkers: selectedEvaluator?.workers ?? 1 }) });

@@ -1113,6 +1113,7 @@
         apiReplicas: c.apiReplicas,
         inputTransport: c.inputTransport,
         [if (import 'edge-configuration.libsonnet').selected(c.edge) then 'edgeConfiguration']: (import 'edge-configuration.libsonnet').record(c.edge),
+        [if std.length((import 'edge-configuration.libsonnet').peers(c.edge)) > 0 then 'edgeTrustedPeers']: (import 'edge-configuration.libsonnet').peers(c.edge),
         resourceAccounting: c.resourceAccounting,
         storage: c.storage,
         qualification: { application: 'INHERITED_SEPARATELY', cluster: 'UNMEASURED', capacity: 'UNMEASURED', persistence: 'UNMEASURED' },

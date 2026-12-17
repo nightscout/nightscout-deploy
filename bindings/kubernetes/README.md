@@ -62,6 +62,19 @@ size limit of its own. Images built from a deploy commit before the slice-count 
 their fixed bound (8, 32 or 42) when the socket-edge starts, so a K above the image's old bound needs an image built from a
 deploy commit that includes the removal.
 
+## Edge: forwarded headers from trusted peers
+
+`edge.trustedPeers` (a list of IP addresses or CIDRs, absent by default) names the peers in front of the
+edge, an operator's TLS terminator or hostname lookup, whose `X-Forwarded-Host` and `X-Forwarded-Proto` the
+edge passes to api and realtime (decision `deployment-ingress-peer-list-trust`); it renders into the asset's
+`geo $edge_trusted_peer` and nothing else. From any other peer, and from every peer when the list is absent,
+the edge clears both, as before; the ui never receives them. The roles use them for the public origin only,
+never to select the tenant, and on the current core a role in `direct-alias` mode refuses any
+`X-Forwarded-Host`, so list peers only for roles set up to trust the edge. With a LoadBalancer the peer the
+edge sees depends on the Service's `externalTrafficPolicy` (SNAT to a node address with `Cluster`): measure
+the address before listing it. The socket-edge (K>1) routes by `Host` and forwards both headers unchanged.
+Same rule as Compose `NS_EDGE_TRUSTED_PEERS`; `check/edge-trusted-peers.test.js`.
+
 ## Evaluator K
 
 `slices.evaluator` (default 1, at most core's slice limit, 1024) sets the evaluator StatefulSet's `replicas` and its

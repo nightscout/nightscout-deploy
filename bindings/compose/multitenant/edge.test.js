@@ -33,3 +33,36 @@ test('worker process budget defaults auto and accepts bounded explicit counts', 
   assert.equal(edge.render(template,{source:{NS_EDGE_WORKER_PROCESSES:'1'}}),edge.render(expected.replace('worker_processes 1;','worker_processes auto;'),{source:{NS_EDGE_WORKER_PROCESSES:'1'}}));
   assert.equal(edge.render(template,{source:{}}),edge.render(template,{source:{NS_EDGE_WORKER_PROCESSES:'auto'}}));
 });
+
+test('forwarded headers pass to api and realtime only from trusted peers; the ui and other proxy headers stay cleared', () => {
+  const plain = edge.render(template, { source: {} });
+  // No trusted peer by default: the geo block trusts nobody, so both headers render empty.
+  assert.match(plain, /geo \$edge_trusted_peer \{ default 0; \}/);
+  assert.match(plain, /map \$edge_trusted_peer \$edge_forwarded_host \{ 1 \$http_x_forwarded_host; default ''; \}/);
+  assert.match(plain, /map "\$edge_trusted_peer:\$scheme" \$edge_forwarded_proto \{ "~\^1:" \$http_x_forwarded_proto; "0:https" https; default ''; \}/);
+  const trusted = edge.render(template, { source: { NS_EDGE_TRUSTED_PEERS: '10.217.18.250, 192.168.0.0/24,fd00::1' } });
+  assert.match(trusted, /geo \$edge_trusted_peer \{ default 0; 10\.217\.18\.250 1; 192\.168\.0\.0\/24 1; fd00::1 1; \}/);
+  const location = (text, head) => { const start = text.indexOf(head); assert.ok(start > 0, head); return text.slice(start, text.indexOf('\n    }', start)); };
+  const server = trusted.slice(trusted.indexOf('  server {'), trusted.indexOf('    location'));
+  const sockets = location(trusted, 'location ^~ /socket.io/ {'), ui = location(trusted, 'location / {');
+  for (const block of [server, sockets]) {
+    assert.match(block, /proxy_set_header X-Forwarded-Host \$edge_forwarded_host;/);
+    assert.match(block, /proxy_set_header X-Forwarded-Proto \$edge_forwarded_proto;/);
+  }
+  // api locations define no headers of their own, so they inherit the server's.
+  for (const head of ['location = /api {', 'location ^~ /api/ {']) { const at = trusted.indexOf(head); assert.ok(at > 0); assert.equal(trusted.slice(at, trusted.indexOf('\n', at)), head + ' proxy_pass http://api; }'); }
+  assert.match(ui, /proxy_set_header X-Forwarded-Host '';/); assert.match(ui, /proxy_set_header X-Forwarded-Proto '';/);
+  for (const block of [server, sockets, ui]) for (const name of ['Forwarded', 'X-Forwarded-For', 'X-Original-Host', 'X-Internal-Name']) {
+    assert.match(block, new RegExp('proxy_set_header ' + name + " '';"));
+  }
+  assert.equal(trusted.split('$http_x_forwarded_host').length, 2, 'the client X-Forwarded-Host is read in the trusted map only');
+  assert.equal(trusted.split('$http_x_forwarded_proto').length, 2, 'the client X-Forwarded-Proto is read in the trusted map only');
+});
+
+test('trusted peers are IP addresses or CIDRs, nothing else reaches the configuration', () => {
+  assert.deepEqual(edge.trustedPeers({}), []); assert.deepEqual(edge.trustedPeers({ NS_EDGE_TRUSTED_PEERS: ' ' }), []);
+  for (const value of ['10.0.0.1; allow all', 'example.test', '10.0.0.0/33', '10.0.0.0/8/1', 'fd00::/129', '10.0.0.1 1', '10.0.0.1,', 'all', '10.0.0.0/08', 1]) {
+    assert.throws(() => edge.trustedPeers({ NS_EDGE_TRUSTED_PEERS: value }), /NS_EDGE_TRUSTED_PEERS/, String(value));
+  }
+  assert.throws(() => edge.render(template.replace('geo $edge_trusted_peer { default 0; }', ''), { source: {} }), /Unexpected Compose edge template/);
+});

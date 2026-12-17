@@ -15,8 +15,26 @@ function policy(source = process.env) {
     return [kind, Number(raw)];
   })) };
 }
+// The edge's own trusted peers (decision deployment-ingress-peer-list-trust): a comma list of IP
+// addresses or CIDRs whose X-Forwarded-Host/-Proto the edge passes to api and realtime (nginx.conf,
+// `geo $edge_trusted_peer`). Unset or empty trusts no peer and the edge clears them, as before.
+const net = require('node:net');
+const GEO = 'geo $edge_trusted_peer { default 0; }';
+function trustedPeers(source = process.env) {
+  const raw = source.NS_EDGE_TRUSTED_PEERS === undefined ? '' : source.NS_EDGE_TRUSTED_PEERS;
+  if (typeof raw !== 'string') throw new TypeError('NS_EDGE_TRUSTED_PEERS must be a comma list of IP addresses or CIDRs');
+  if (!raw.trim()) return [];
+  return raw.split(',').map(entry => {
+    const value = entry.trim(), [address, prefix, extra] = value.split('/'), family = net.isIP(address);
+    if (!family || extra !== undefined || (prefix !== undefined && (!/^(?:0|[1-9][0-9]{0,2})$/.test(prefix) || Number(prefix) > (family === 4 ? 32 : 128)))) {
+      throw new TypeError('NS_EDGE_TRUSTED_PEERS must be a comma list of IP addresses or CIDRs');
+    }
+    return value;
+  });
+}
 function render(template, { replicas = 1, realtime = false, source = process.env } = {}) {
-  const selected = policy(source);
+  const selected = policy(source), peers = trustedPeers(source);
+  if (template.split(GEO).length !== 2) throw new TypeError('Unexpected Compose edge template');
   const marker = '  upstream api { zone upstream_api 64k; server api:1337 resolve; }';
   const location = '    location ^~ /socket.io/ {';
   if (template.split('worker_processes auto;').length !== 2 || !template.includes(marker) || !template.includes(location) || !template.includes('events { worker_connections 1024; }')) throw new TypeError('Unexpected Compose edge template');
@@ -29,6 +47,7 @@ function render(template, { replicas = 1, realtime = false, source = process.env
   ].join('\n');
   return template.replace('worker_processes auto;', 'worker_processes ' + selected.workerProcesses + ';').replace('events { worker_connections 1024; }', 'worker_rlimit_nofile 65536;\nevents { worker_connections ' + selected.workerConnections + '; }').replace(marker, rules + '\n' + (replicas > 1 ? marker.replace('server api:', 'server api-internal:') : marker))
     .replace('server realtime:1339 resolve;', realtime ? 'server socket-edge:1343 resolve;' : 'server realtime:1339 resolve;')
-    .replace(location, location + '\n      limit_conn socket_connections ' + selected.connections + ';\n      limit_req zone=socket_handshakes burst=' + selected.burst + ' nodelay;');
+    .replace(location, location + '\n      limit_conn socket_connections ' + selected.connections + ';\n      limit_req zone=socket_handshakes burst=' + selected.burst + ' nodelay;')
+    .replace(GEO, 'geo $edge_trusted_peer { default 0;' + peers.map(peer => ' ' + peer + ' 1;').join('') + ' }');
 }
-module.exports = { DEFAULTS, policy, render };
+module.exports = { DEFAULTS, policy, trustedPeers, render };

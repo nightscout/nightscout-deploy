@@ -323,6 +323,21 @@ This replaces the template's fixed 1,024-slot renderer input, which could bound
 viewer capacity before the per-IP policy. These are synthetic reference resource
 budgets; the capacity campaign must measure the resulting envelope.
 
+## Forwarded headers from trusted peers
+
+The edge passes `X-Forwarded-Host` and `X-Forwarded-Proto` to api and realtime only when the
+request comes from one of its own trusted peers, an operator's TLS terminator or hostname lookup in
+front of it (decision `deployment-ingress-peer-list-trust`). Set `NS_EDGE_TRUSTED_PEERS` at
+preparation to a comma list of IP addresses or CIDRs (nginx `geo $edge_trusted_peer`). From any other
+peer the edge clears both headers, as it does for every peer when the list is empty (the default).
+The ui never receives them, and `Forwarded`, `X-Forwarded-For`, `X-Original-Host` and
+`X-Internal-Name` stay cleared for every peer. The roles use the forwarded headers for the public
+origin only (the realtime origin check, the OIDC login origin); the tenant is still resolved from
+`Host`. List a peer only when the roles trust this edge for forwarded headers: on the current core a
+role in `direct-alias` mode refuses any `X-Forwarded-Host` (`TENANT_PROXY_UNTRUSTED`), so a non-empty
+list is for a deployment whose roles are set up for it. No binding edge terminates TLS; one that did
+would send `X-Forwarded-Proto: https` to the roles for its own clients.
+
 ## Prediction curve cap
 
 `PREDICTIONS_MAX_SIZE` is the single-site setting: the most points kept in each OpenAPS

@@ -92,6 +92,14 @@ function checks (all, inventory, composeDir, envMain) {
       if(Object.hasOwn(r,'workerProcesses'))projected=projected.replace('worker_processes auto;','worker_processes '+r.workerProcesses+';');
       if(Object.hasOwn(r,'workerConnections'))projected=projected.replace('worker_connections 1024;','worker_connections '+r.workerConnections+';');
     }
+    // The edge's trusted peers (nginx.conf `geo $edge_trusted_peer`): IP addresses or CIDRs only; absent trusts none.
+    const geo='geo $edge_trusted_peer { default 0; }';
+    if(source.split(geo).length!==2) { fail('EDGE_SOURCE_SHAPE'); return; }
+    if(Object.hasOwn(inventory,'edgeTrustedPeers')) {
+      const peers=inventory.edgeTrustedPeers,net=require('node:net');
+      if(!Array.isArray(peers) || !peers.length || peers.some(p=>{ if(typeof p!=='string')return true; const [a,b,x]=p.split('/'),f=net.isIP(a); return !f||x!==undefined||(b!==undefined&&(!/^(?:0|[1-9][0-9]{0,2})$/.test(b)||Number(b)>(f===4?32:128))); })) { fail('EDGE_TRUSTED_PEERS'); return; }
+      projected=projected.replace(geo,'geo $edge_trusted_peer { default 0;'+peers.map(p=>' '+p+' 1;').join('')+' }');
+    }
     if (inventory.slices?.realtime > 1) projected = projected.replace('upstream realtime { server realtime:1339; }', 'upstream realtime { server socket-edge:1343; }');
     if(maps.length!==1 || !require('node:util').isDeepStrictEqual(maps[0].data,{'nginx.conf':projected}) || maps[0].binaryData)fail('EDGE_CONFIGMAP_CHANGED');
   });
