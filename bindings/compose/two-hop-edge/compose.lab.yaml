@@ -4,7 +4,8 @@ networks:
 services:
   lookup:
     image: ${TWO_HOP_NGINX_IMAGE:?}
-    networks: [edge]
+    # A fixed address: the binding edge's trusted peer (NS_EDGE_TRUSTED_PEERS) under TWO_HOP_EDGE_TRUST=lookup.
+    networks: {edge: {ipv4_address: "${TWO_HOP_LOOKUP_ADDRESS:?}"}}
     volumes:
       - ${TWO_HOP_STATE:?}/nginx-lookup.conf:/etc/nginx/nginx.conf:ro
       - ${TWO_HOP_STATE:?}/hosts.map:/etc/lab/hosts.map:ro

@@ -10,12 +10,18 @@ const [rosterFile, caFile, out] = process.argv.slice(2);
 const roster = JSON.parse(fs.readFileSync(rosterFile, 'utf8'));
 const ca = fs.readFileSync(caFile);
 const TLS = process.env.TWO_HOP_TLS, EDGE = process.env.TWO_HOP_EDGE, EXPECT = process.env.TWO_HOP_EXPECT === 'pile' ? 'pile' : 'ruling';
+// Whether the binding edge trusts hop 2 (two-hop.sh TWO_HOP_EDGE_TRUST): `lookup` and the `edge-subnet` red control do,
+// so the forwarded routes deliver X-Forwarded-Host/Proto to the roles; `none` clears them as the first run's edge did.
+const EDGE_TRUST = process.env.TWO_HOP_EDGE_TRUST || 'lookup', FORWARDED_REACH = EDGE_TRUST !== 'none';
 const LIVE_MS = 45000, STEP_MS = 10000;
 
 // Routes: where the client connects. The TLS listeners select the lookup's behaviour: Host rewritten to the internal
 // name or kept public, and X-Forwarded-Host (public name) / X-Forwarded-Proto (https) sent or cleared.
 const ROUTES = {
   direct: { secure: false, host: EDGE, port: 8080, hostHeader: 'registered', note: 'one hop: the binding edge over HTTP, Host = the registered name (diagnostic)' },
+  // Spoof control: a client that is not the edge's trusted peer sends X-Forwarded-Host (another tenant's name) and
+  // X-Forwarded-Proto. The edge must clear them, so every row matches `direct`.
+  'direct-fwd': { secure: false, host: EDGE, port: 8080, hostHeader: 'registered', spoof: true, note: 'one hop from an untrusted peer with X-Forwarded-Host (the other tenant) and X-Forwarded-Proto https: the edge clears them (control)' },
   rewrite: { secure: true, host: TLS, port: 8443, hostHeader: 'public', note: 'TLS -> lookup (Host := internal name, no X-Forwarded-*) -> binding edge' },
   'rewrite-fwd': { secure: true, host: TLS, port: 8445, hostHeader: 'public', forwarded: true, note: 'TLS -> lookup (Host := internal name, X-Forwarded-Host/Proto public) -> binding edge' },
   keep: { secure: true, host: TLS, port: 8444, hostHeader: 'public', note: 'TLS -> lookup (public Host kept, no X-Forwarded-*) -> binding edge' },
@@ -43,8 +49,10 @@ const CLIENTS = {
   'cross-no-origin': () => ({ 'sec-fetch-site': 'cross-site' })
 };
 
+const spoofFor = (route, t) => route.spoof ? { 'x-forwarded-host': TENANTS.find(x => x !== t).public, 'x-forwarded-proto': 'https' } : {};
 function request(route, t, method, p, headers = {}, body) {
   const lib = route.secure ? https : http;
+  headers = { ...spoofFor(route, t), ...headers };
   return new Promise(resolve => {
     const req = lib.request({ host: route.host, port: route.port, method, path: p, servername: route.secure ? t.public : undefined, ca, agent: false,
       headers: { host: hostFor(route, t), ...headers, ...(body ? { 'content-type': typeof body === 'string' ? 'text/plain;charset=UTF-8' : 'application/json' } : {}) },
@@ -135,7 +143,7 @@ async function socketSession(route, t, h, transport, write) {
     if (r.connect.ok) r.authorize = await authorize(send);
   } else {
     const url = (route.secure ? 'wss://' : 'ws://') + route.host + ':' + route.port + base + 'websocket';
-    const ws = new WebSocket(url, { headers: { host: hostFor(route, t), ...h }, servername: route.secure ? t.public : undefined, ca, handshakeTimeout: STEP_MS });
+    const ws = new WebSocket(url, { headers: { host: hostFor(route, t), ...spoofFor(route, t), ...h }, servername: route.secure ? t.public : undefined, ca, handshakeTimeout: STEP_MS });
     close = () => { try { ws.close(); } catch { } };
     const opened = await new Promise(resolve => {
       ws.on('unexpected-response', (req, res) => { let b = ''; res.on('data', c => { b += c; }); res.on('end', () => resolve({ ok: false, status: res.statusCode, code: code({ body: b }) })); });
@@ -182,19 +190,23 @@ const directWrite = t => () => restWrite(ROUTES.direct, t, {}, Date.now());
 // the binding's edge passes the last hop's forwarded headers through. Forwarded headers never select the tenant: a
 // route whose Host does not resolve is refused first. `pile` is the check before that fix (the Origin against the
 // socket's own scheme and Host).
+// With the edge trusting hop 2, the forwarded routes deliver X-Forwarded-Host to the roles; on the pile the resolver
+// refuses any X-Forwarded-Host in direct-alias mode (TENANT_PROXY_UNTRUSTED), so `pile` expects every row there refused.
+// The spoof control (`direct-fwd`) expects what `direct` gets under both: the edge clears an untrusted peer's headers.
 function expected(routeName, t, client, kind, EXPECT) {
   const route = ROUTES[routeName];
-  const resolves = routeName === 'direct' || (routeName.startsWith('rewrite') ? t.internalRegistered : t.publicRegistered);
+  const resolves = routeName.startsWith('direct') || (routeName.startsWith('rewrite') ? t.internalRegistered : t.publicRegistered);
   if (!resolves) return 'refused';
+  if (EXPECT === 'pile' && route.forwarded && FORWARDED_REACH) return 'refused';
   const live = kind === 'polling' || kind === 'websocket';
   if (!live) return ['native', 'browser-sfs', 'browser-plain'].includes(client) ? 'ok' : 'any'; // token REST from another page: recorded, not judged
   if (client === 'native') return 'ok';
   if (EXPECT === 'pile') {
-    if (client === 'browser-sfs' || client === 'browser-plain') return routeName === 'direct' ? 'ok' : 'refused';
+    if (client === 'browser-sfs' || client === 'browser-plain') return routeName.startsWith('direct') ? 'ok' : 'refused';
     return client === 'cross-no-origin' ? 'ok' : 'refused';
   }
   if (client === 'browser-sfs') return 'ok';
-  if (client === 'browser-plain') return routeName === 'direct' || route.forwarded ? 'ok' : 'refused';
+  if (client === 'browser-plain') return routeName.startsWith('direct') || route.forwarded ? 'ok' : 'refused';
   return 'refused';
 }
 
@@ -223,7 +235,7 @@ function expected(routeName, t, client, kind, EXPECT) {
   }
   const summary = { expect: EXPECT, rows: rows.length, matched: rows.filter(r => r.match).length, mismatched: rows.filter(r => !r.match).length,
     pileMismatched: rows.filter(r => !r.matchPile).length, rulingMismatched: rows.filter(r => !r.matchRuling).length };
-  fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify({ routes: ROUTES, tenants: TENANTS.map(({ row, ...t }) => t), summary, rows }, null, 2));
+  fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify({ edgeTrust: EDGE_TRUST, routes: ROUTES, tenants: TENANTS.map(({ row, ...t }) => t), summary, rows }, null, 2));
   const cell = r => {
     if (r.kind.startsWith('rest')) return (r.ok ? 'ok ' : 'NO ') + r.status + (r.code ? ' ' + r.code : '');
     if (!r.handshake?.ok) return 'NO handshake ' + r.handshake?.status + (r.handshake?.code ? ' ' + r.handshake.code : '');
@@ -231,7 +243,7 @@ function expected(routeName, t, client, kind, EXPECT) {
     if (!r.authorize?.ok) return 'NO authorize ' + (r.authorize?.code || JSON.stringify(r.authorize));
     return 'ok' + (r.firstUpdate ? ' +update' : ' no-update') + (r.live ? (r.live.ok ? ' +live' : ' NO-live') : '');
   };
-  const lines = ['two-hop edge lab verdict, expectation: ' + EXPECT, ''];
+  const lines = ['two-hop edge lab verdict, expectation: ' + EXPECT + ', edge trust: ' + EDGE_TRUST, ''];
   lines.push(['route', 'tenant', 'client', 'kind', 'measured', 'pile expects', 'match', 'ruling expects', 'match'].join(' | '));
   for (const r of rows) lines.push([r.route, r.tenant, r.client, r.kind, cell(r), r.expectedPile, r.matchPile ? 'yes' : 'NO', r.expectedRuling, r.matchRuling ? 'yes' : 'NO'].join(' | '));
   lines.push('', `rows ${summary.rows}; against the pile's check: ${summary.pileMismatched} mismatched; against the ruling: ${summary.rulingMismatched} mismatched`,

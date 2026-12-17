@@ -1,7 +1,7 @@
 'use strict';
-// What the roles behind the binding's edge do with X-Forwarded-Host when it reaches them (README.md, finding).
-// The binding's edge clears X-Forwarded-* today, so no lab route can deliver them; this runs on the backend network
-// and sends them straight to api (1337) and realtime (1339), as a trusted edge that passed them through would.
+// What the roles behind the binding's edge do with X-Forwarded-Host sent to them directly (README.md, diagnostic).
+// Runs on the backend network and sends the headers straight to api (1337) and realtime (1339), as the binding edge
+// does for its trusted peers (NS_EDGE_TRUSTED_PEERS), so the roles' own answer is visible without either hop.
 //   node forwarded.js <roster.json> <out.json>
 const fs = require('node:fs'), http = require('node:http');
 const [rosterFile, outFile] = process.argv.slice(2);

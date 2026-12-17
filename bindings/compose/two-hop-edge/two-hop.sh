@@ -11,7 +11,12 @@
 # Environment (defaults): TWO_HOP_CORE_REPO (the official core clone), TWO_HOP_HOME (private state, credentials:
 # scratch/two-hop-lab-20261217), TWO_HOP_OUT (evidence, no credentials: artifacts/two-hop-lab-20261217/runs),
 # TWO_HOP_PORT (18617, the binding's loopback publication), TWO_HOP_EXPECT (ruling: the verdict compares every row
-# with the 2026-12-17 origin ruling; pile: with the origin check as it is before that fix).
+# with the 2026-12-17 origin ruling; pile: with the origin check as it is before that fix), TWO_HOP_EDGE_TRUST (lookup:
+# the binding edge's NS_EDGE_TRUSTED_PEERS is hop 2's address, so the forwarded routes deliver X-Forwarded-Host/Proto
+# to the roles; none: no trusted peer, the edge clears them, the first run's edge; edge-subnet: a red control that
+# trusts every peer on the edge network, the probe's direct client included), TWO_HOP_BACKEND_SUBNET and
+# TWO_HOP_EDGE_SUBNET (10.217.17.0/24, 10.217.18.0/24: pinned /24s so hop 2 has a fixed address, .250 of the edge
+# subnet). The trust and subnets are prepared once per core commit: `clean` before changing them.
 set -euo pipefail
 W=/mnt/data/nightscout-workspace
 LAB=$(cd "$(dirname "$0")" && pwd)
@@ -21,6 +26,13 @@ TWO_HOP_HOME=${TWO_HOP_HOME:-$W/scratch/two-hop-lab-20261217}
 TWO_HOP_OUT=${TWO_HOP_OUT:-$W/artifacts/two-hop-lab-20261217/runs}
 TWO_HOP_PORT=${TWO_HOP_PORT:-18617}
 TWO_HOP_EXPECT=${TWO_HOP_EXPECT:-ruling}
+TWO_HOP_EDGE_TRUST=${TWO_HOP_EDGE_TRUST:-lookup}
+TWO_HOP_BACKEND_SUBNET=${TWO_HOP_BACKEND_SUBNET:-10.217.17.0/24}
+TWO_HOP_EDGE_SUBNET=${TWO_HOP_EDGE_SUBNET:-10.217.18.0/24}
+[[ "$TWO_HOP_EDGE_SUBNET" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.0/24$ ]] || { echo "TWO_HOP_EDGE_SUBNET must be a /24" >&2; exit 64; }
+lookup_ip=${BASH_REMATCH[1]}.250
+case "$TWO_HOP_EDGE_TRUST" in lookup) edge_peers=$lookup_ip ;; none) edge_peers= ;; edge-subnet) edge_peers=$TWO_HOP_EDGE_SUBNET ;;
+  *) echo "TWO_HOP_EDGE_TRUST must be lookup, none or edge-subnet" >&2; exit 64 ;; esac
 NGINX_IMAGE=nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10   # the binding's edge image
 
 cmd=${1:?command}; commit=${2:?core commit}
@@ -31,7 +43,7 @@ project=twohop-$sha; lab=twohop-$sha-lab; app=two-hop-demo:$sha-${deploy:0:7}; e
 log() { echo "[two-hop $(date -u +%T)] $*" >&2; }
 binding() { (cd "$mt" && ./demo.sh "$@"); }
 compose() { docker compose --project-name "$project" --env-file "$mt/.env" -f "$mt/compose.yaml" -f "$state/compose.replicas.yaml" -f "$state/compose.writer.yaml" "$@"; }
-labcompose() { TWO_HOP_EDGE_NETWORK=$edge_net TWO_HOP_STATE=$tree/lab TWO_HOP_NGINX_IMAGE=$NGINX_IMAGE \
+labcompose() { TWO_HOP_EDGE_NETWORK=$edge_net TWO_HOP_STATE=$tree/lab TWO_HOP_NGINX_IMAGE=$NGINX_IMAGE TWO_HOP_LOOKUP_ADDRESS=$lookup_ip \
   docker compose --project-name "$lab" -f "$LAB/compose.lab.yaml" "$@"; }
 
 setup() {
@@ -39,8 +51,12 @@ setup() {
   [ -d "$overlay" ] || "$DEPLOY/tools/compose-overlay.sh" "$TWO_HOP_CORE_REPO" "$overlay" "$commit" >/dev/null
   [ "$(git -C "$overlay" rev-parse HEAD)" = "$commit" ] || { echo "overlay $overlay is not at $commit" >&2; exit 1; }
   if [ ! -f "$mt/.env" ]; then
-    (cd "$mt" && node prepare.js --port "$TWO_HOP_PORT" --project "$project" --state "$state" >/dev/null && echo "NS_DEMO_IMAGE=$app" >> .env)
+    (cd "$mt" && NS_EDGE_TRUSTED_PEERS="$edge_peers" node prepare.js --port "$TWO_HOP_PORT" --project "$project" --state "$state" \
+      --backend-subnet "$TWO_HOP_BACKEND_SUBNET" --edge-subnet "$TWO_HOP_EDGE_SUBNET" >/dev/null && echo "NS_DEMO_IMAGE=$app" >> .env)
+    echo "$TWO_HOP_EDGE_TRUST $edge_peers" > "$tree/edge-trust"
   fi
+  [ "$(cat "$tree/edge-trust")" = "$TWO_HOP_EDGE_TRUST $edge_peers" ] || { echo "prepared with edge trust '$(cat "$tree/edge-trust")'; clean first" >&2; exit 1; }
+  grep -qF "geo \$edge_trusted_peer { default 0;${edge_peers:+ $edge_peers 1;} }" "$state/edge/nginx.conf" || { echo "edge configuration does not carry the selected trust" >&2; exit 1; }
   if ! docker image inspect "$app" >/dev/null 2>&1; then
     log "building $app"
     binding build > "$tree/build.log" 2>&1 || { tail -20 "$tree/build.log" >&2; exit 1; }
@@ -54,7 +70,7 @@ setup() {
     openssl x509 -req -in "$t/edge.csr" -CA "$t/ca.crt" -CAkey "$t/ca.key" -CAcreateserial -days 7 -extfile "$t/ext" -out "$t/edge.crt" 2>/dev/null
     chmod 644 "$t"/*.crt "$t/edge.key"
   fi
-  log "setup done: core $commit, deploy $deploy, image $app"
+  log "setup done: core $commit, deploy $deploy, image $app, edge trust $TWO_HOP_EDGE_TRUST (${edge_peers:-no peer})"
 }
 
 up() {
@@ -87,10 +103,11 @@ probe() {
   test ! -e "$out" || { echo "exists: $out" >&2; exit 1; }
   mkdir -p "$out"
   jq -n --arg core "$commit" --arg deploy "$deploy" --arg app "$(docker image inspect --format '{{.Id}}' "$app")" --arg expect "$TWO_HOP_EXPECT" \
-    --arg node "$(docker run --rm --entrypoint node "$app" --version)" '{core:$core, deploy:$deploy, appImage:$app, node:$node, expect:$expect}' > "$out/run.json"
+    --arg node "$(docker run --rm --entrypoint node "$app" --version)" --arg trust "$TWO_HOP_EDGE_TRUST" --arg peers "$edge_peers" \
+    '{core:$core, deploy:$deploy, appImage:$app, node:$node, expect:$expect, edgeTrust:$trust, edgeTrustedPeers:$peers}' > "$out/run.json"
   local since rc=0; since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   docker run --rm --network "$edge_net" --user "$(id -u):$(id -g)" -v "$LAB:/lab:ro" -v "$state/primer/tenants.json:/run/roster.json:ro" \
-    -v "$tree/lab/tls/ca.crt:/run/ca.crt:ro" -v "$out:/out" -e TWO_HOP_EXPECT="$TWO_HOP_EXPECT" \
+    -v "$tree/lab/tls/ca.crt:/run/ca.crt:ro" -v "$out:/out" -e TWO_HOP_EXPECT="$TWO_HOP_EXPECT" -e TWO_HOP_EDGE_TRUST="$TWO_HOP_EDGE_TRUST" \
     -e TWO_HOP_TLS="$lab-tls-1" -e TWO_HOP_EDGE="$project-nginx-1" --entrypoint node "$app" /lab/probe.js /run/roster.json /run/ca.crt /out \
     > "$out/probe.log" 2>&1 || rc=$?
   # Hop logs carry host, path (no query: tokens and sids stay out) and status only.
@@ -100,7 +117,7 @@ probe() {
   # tenant or credential), so wait for one more flush.
   sleep 61
   docker logs --since "$since" "$project-realtime-1" 2>&1 | grep -E 'realtime handshake refusals|realtime server disconnects' > "$out/realtime-refusals.txt" || true
-  # What api and realtime do with X-Forwarded-Host if the edge passed it (it clears it today): a finding, not a route.
+  # What api and realtime do with X-Forwarded-Host sent to them directly, past the edge: a diagnostic, not a route.
   docker run --rm --network "${project}_backend" --user "$(id -u):$(id -g)" -v "$LAB:/lab:ro" -v "$state/primer/tenants.json:/run/roster.json:ro" \
     -v "$out:/out" --entrypoint node "$app" /lab/forwarded.js /run/roster.json /out/forwarded.json > "$out/forwarded.txt" 2>&1 || true
   cat "$out/verdict.txt" 2>/dev/null || { tail -20 "$out/probe.log" >&2; exit 1; }
