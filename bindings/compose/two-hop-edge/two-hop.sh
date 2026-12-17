@@ -55,7 +55,7 @@ setup() {
   [ -d "$overlay" ] || "$DEPLOY/tools/compose-overlay.sh" "$TWO_HOP_CORE_REPO" "$overlay" "$commit" >/dev/null
   [ "$(git -C "$overlay" rev-parse HEAD)" = "$commit" ] || { echo "overlay $overlay is not at $commit" >&2; exit 1; }
   if [ ! -f "$mt/.env" ]; then
-    (cd "$mt" && NS_EDGE_TRUSTED_PEERS="$edge_peers" ${role_trust:+NS_TRUST_PROXY=$role_trust} node prepare.js --port "$TWO_HOP_PORT" --project "$project" --state "$state" \
+    (cd "$mt" && NS_EDGE_TRUSTED_PEERS="$edge_peers" ${role_trust:+env NS_TRUST_PROXY=$role_trust} node prepare.js --port "$TWO_HOP_PORT" --project "$project" --state "$state" \
       --backend-subnet "$TWO_HOP_BACKEND_SUBNET" --edge-subnet "$TWO_HOP_EDGE_SUBNET" >/dev/null && echo "NS_DEMO_IMAGE=$app" >> .env)
     echo "$TWO_HOP_EDGE_TRUST $edge_peers $TWO_HOP_ROLE_TRUST" > "$tree/edge-trust"
   fi
