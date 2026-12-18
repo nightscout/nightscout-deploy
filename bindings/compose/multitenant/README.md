@@ -123,8 +123,8 @@ socket cap; the edge budgets described below govern new handshakes and per-IP
 connection/request concurrency.
 
 The default public binding is `127.0.0.1:18080`. Add local name resolution for
-the synthetic aliases declared in the generated public UI config, then use that
-hostname in the browser. The two aliases select separate tenants at the same
+the synthetic tenant hosts the primer provisioned (its `tenants.json`), then use one
+hostname in the browser. Two hosts select separate tenants at the same
 origin port. Read the generated private operator environment only when you need
 the synthetic browser token; keep it out of shell history, screenshots and logs.
 This is a legacy subject credential. The stock browser and the restore-demo

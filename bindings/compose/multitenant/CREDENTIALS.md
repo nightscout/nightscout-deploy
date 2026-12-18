@@ -96,8 +96,9 @@ API additionally needs its read-only evaluator metadata and admission documents;
 realtime needs its admission document. Those documents reference credentials but
 contain no evaluator outbox/suppression password in the API directory.
 
-The UI gets only `/state/ui/config.json`: aliases and presentation theme, with
-no stable tenant IDs, credentials or connection addresses. `/state/ops` contains
+The UI gets only `/state/ui/config.json` (version 2: the name of its registry login secret and a refresh
+interval; no tenant list, theme, stable tenant IDs, credentials or connection addresses) and its registry login
+file `ns_ui_registry_pg`. `/state/ops` contains
 private per-tenant demo tokens and the operator configuration. Do not commit or
 publish generated files or copy them into the image.
 

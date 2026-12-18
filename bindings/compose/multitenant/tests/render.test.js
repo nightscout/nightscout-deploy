@@ -59,3 +59,14 @@ test('mounts only the declared database credentials and tokens for each role',t=
   for(const role of ['api','tenant-admin','admin'])assert(!fs.existsSync(path.join(output,role,'signing-secret')),role);
   assert.throws(()=>render.input({...env,VAULT_ADDR:'http://vault:8200'}),/RENDER_VAULT_HTTPS_REQUIRED/);
 });
+test('renders the ui configuration as core\'s version 2 registry shape, with no theme (BF-262)',t=>{
+  const {output,env}=fixture(t);
+  render.render(render.input(env));
+  const config=JSON.parse(read(path.join(output,'ui'),'config.json'));
+  assert.deepEqual(config,{version:2,registry:{connectionEnv:'NS_UI_REGISTRY_PG',refreshMs:2000}});
+  // Core's parser is the one the ui and socket-edge start with; a theme or any other version refuses start.
+  const registry=require('../../../lib/server/serve/ui-registry');
+  assert.equal(registry.parse(config).connectionEnv,'NS_UI_REGISTRY_PG');
+  assert.throws(()=>registry.parse({...config,theme:'default'}));
+  assert.throws(()=>registry.parse({version:1,tenants:[]}));
+});

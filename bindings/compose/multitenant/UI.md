@@ -4,42 +4,40 @@ This presentation process renders the repository's actual EJS dashboard, food ed
 profile editor and reports pages. It serves the production webpack artifacts,
 startup scripts, static assets, translations and service worker from the same
 application image as the API. It imports no test fixture and starts no clinical
-server or credential verifier. Registry mode opens only a dedicated metadata resolver
-pool; it has no clinical, settings or secret read capability.
+server or credential verifier. It opens only its registry login: a metadata resolver
+pool and a display-settings reader; it has no clinical or secret read capability.
 
 Run core's `nightscout multitenant ui` (the stock image; the process lives in core `lib/server/serve/ui.js`) with:
 
 - `UI_PUBLIC_CONFIG=/run/ns-config/config.json`: a read-only **public-only** file.
 - `UI_HOSTNAME=0.0.0.0`, `UI_PORT=1340`: container-private TCP listener.
 
-The static lab projection retains this shape:
+Version 2 is the only accepted shape. Any other version, and any other field (a `theme` included),
+refuses startup with `UI_STARTUP_REFUSED: UI_REGISTRY_CONFIG_INVALID` (exit 78). The bindings render:
 
 ```json
-{"version":1,"tenants":[{"aliases":["one.example.test"],"theme":"default"},{"aliases":["two.example.test"],"theme":"modern"}]}
+{"version":2,"registry":{"connectionEnv":"NS_UI_REGISTRY_PG","refreshMs":2000}}
 ```
 
-Aliases contain no port and must be unique. The only permitted theme values are
-`default` and `modern`. Unknown fields, including secrets and connection strings,
-refuse startup. An unrecognized Host receives HTTP 421. The projection selects
-only the server-rendered HTML theme; restart the UI after changing it. Current
-tenant settings, identity and clinical records still come through the existing
-API/realtime protocol and its current-authority checks. Static mode mounts no credentials. Registry mode mounts only its dedicated registry
-connection environment, never tenant credentials; neither mode embeds credentials
-in rendered pages. The existing browser
-credential/token interface remains available; this process adds no OIDC routes.
+`maxTenants` and `maxInflight` are optional registry fields. `connectionEnv` names a secret value; no
+connection string, provider/module path or tenant list belongs in this public configuration. Core reads it as
+every role reads a secret: the variable, `<NAME>_FILE`, or the file `<NS_SECRETS_DIR>/<name lower>` (default
+`/run/ns-config`); the bindings render the file `ns_ui_registry_pg` beside `config.json`. The UI connects as
+`ns_ui`, a NOSUPERUSER NOBYPASSRLS login and member of `nightscout_ui`, whose grants are the registry lookup and
+revision functions (core `migrations/postgres/0008_grants.sql`) and column reads of the tenant's display
+settings (core `migrations/postgres/0009_ui_display_settings.sql`; row-level security limits them to the
+resolved tenant). Startup refuses a SUPERUSER or BYPASSRLS login. Run `nightscout migrate up` with the same
+image before the serving roles start: a role refuses `MIG_STALE` until 0009 is applied.
 
-Registry deployments use this exact version-2 shape instead of an alias list:
+Each page is rendered with the resolved tenant's own THEME, PALETTE and READINGS, read per page through the
+reader and derivation the API uses. A failed read, or a tenant without settings rows, answers 503, never a
+default or another tenant's page. Tenant identity and clinical records still come through the existing
+API/realtime protocol and its current-authority checks. Rendered pages embed no credentials. The existing
+browser credential/token interface remains available; this process adds no OIDC routes.
 
-```json
-{"version":2,"registry":{"connectionEnv":"NS_UI_REGISTRY_PG","maxTenants":10000,"refreshMs":2000,"maxInflight":32},"theme":"default"}
-```
-
-`connectionEnv` names a secret value; no connection string, provider/module
-path or static roster belongs in this public configuration. Core reads it as every role reads a secret: the
-variable, `<NAME>_FILE`, or the file `<NS_SECRETS_DIR>/<name lower>` (default `/run/ns-config`); the bindings render
-the file `ns_ui_registry_pg` beside `config.json`. The UI connects as `ns_ui`, a NOSUPERUSER NOBYPASSRLS login and member of
-`nightscout_ui`, whose grants (core `migrations/postgres/0008_grants.sql`) are the
-registry lookup and revision functions. Startup refuses a SUPERUSER or BYPASSRLS login.
+Connections: each UI replica opens at most two resolver connections and at most two display-settings
+connections (`application_name` `nightscout-display-settings`), four in all on the one registry login. Count
+them in any per-login `CONNECTION LIMIT` or pooler budget.
 
 Positive aliases and unknown aliases use the product resolver's bounded caches;
 revision observation invalidates both without restarting UI. Defaults are 10,000
@@ -47,21 +45,14 @@ positive entries, at most 1,024 negative entries, a 2-second revision poll, two 
 clients and at most 32 in-flight resolutions (configurable 1–256). Resolution beyond
 the in-flight bound returns HTTP 503. Invalid, unknown, private/internal and
 untrusted forwarded selectors return HTTP 421. Resolver/database refusals return
-503 without error details. The theme remains a single explicit presentation
-choice; current settings and authority still come from API/realtime. SIGTERM stops
-HTTP admission and closes the component-owned resolver and database pool.
+503 without error details. SIGTERM stops HTTP admission and closes the
+component-owned resolver and both database pools.
 
-Focused controls:
-
-```bash
-NS_UI_TEST_CORE=/absolute/path/to/pinned/core node bindings/compose/multitenant/ui-registry.test.js
-NS_UI_REGISTRY_NATIVE_TEST=1 NS_UI_TEST_CORE=/absolute/path/to/pinned/core node --test bindings/compose/multitenant/ui-registry.integration.test.js
-```
-
-The native control owns one PostgreSQL container, uses synthetic registry rows,
-actual core resolver/template/asset factories, and verifies a real UI
-child closes its database sessions on SIGTERM. It does not execute full provisioning,
-restore census, browser acceptance or capacity; those remain joined deployment gates.
+Focused controls live in core with the process: `tests/serve-ui.test.js`,
+`tests/serve-socket-edge.test.js` and `tests/serve-ui-registry.integration.test.js`
+(one PostgreSQL, synthetic registry and settings rows, a real UI child that closes its
+database sessions on SIGTERM). They do not execute full provisioning, restore census,
+browser acceptance or capacity; those remain joined deployment gates.
 
 The enabled page routes are `/`, `/food`, `/profile` and `/report`. Serving their
 real HTML does not broaden the API's admitted operations. `/admin`, split frames,
@@ -102,14 +93,6 @@ configuration retain their own acceptance.
 
 ## Focused verification
 
-After installing this checkout's locked dependencies and building its production
-bundle, run:
-
-```bash
-node node_modules/mocha/bin/mocha.js --fail-zero --timeout 5000 tests/compose-ui.test.js
-```
-
-The suite renders actual shipped pages and exercises real Express routing without
-opening a listener. Native nginx, browser, Socket.IO and cross-process restore
-acceptance belong to the joined deployment run; source tests do not establish
-those results.
+The page and routing tests run in core (above). In this repository,
+`node --test bindings/compose/multitenant/tests/render.test.js` checks the rendered
+ui configuration.

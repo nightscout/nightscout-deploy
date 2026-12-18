@@ -185,12 +185,6 @@
           "settings": {
             "type": "object",
             "description": "Operator-visible non-secret settings projection; owner values live in the tenant database."
-          },
-          "theme": {
-            "enum": [
-              "default",
-              "modern"
-            ]
           }
         }
       }

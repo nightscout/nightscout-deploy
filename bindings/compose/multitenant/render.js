@@ -77,7 +77,7 @@ function render ({ output, credentials, postgres, useAgent, sourceCommit }) {
       for (const retired of ['env.json', 'config.json', 'operation.json', 'evaluator-metadata.json', 'management-vault-token']) fs.rmSync(path.join(dir, retired), { force: true });
     }
   }
-  json(path.join(output, 'ui', 'config.json'), { version: 2, registry: { connectionEnv: 'NS_UI_REGISTRY_PG', refreshMs: 2000 }, theme: 'default' });
+  json(path.join(output, 'ui', 'config.json'), { version: 2, registry: { connectionEnv: 'NS_UI_REGISTRY_PG', refreshMs: 2000 } });
   // The registry login as a secret file (core reads <NS_SECRETS_DIR>/ns_ui_registry_pg); no preloader. A project
   // rendered earlier carried it in ui/env.json.
   token(path.join(output, 'ui', 'ns_ui_registry_pg'), roleURLs.ui);
