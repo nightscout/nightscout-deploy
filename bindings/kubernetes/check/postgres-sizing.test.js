@@ -163,7 +163,7 @@ test('/dev/shm follows maintenance_work_mem (any PostgreSQL unit) times the main
 // application nodes. An authored slices value or evaluatorTenantsPerSlice wins.
 test('tier K defaults and per-slice requests: 1k 2/5, 3k 6/13, 5k 9/21, 10k 17/42; authored slices and evaluatorTenantsPerSlice win', () => {
   const env = (spec, role, name) => spec.containers.find(c => c.name === role).env.find(row => row.name === name);
-  for (const [name, tenantCount, ek, rk, rtCpu, rtMem, evCpu, apiMem] of [['1k', 1000, 2, 5, '210m', '1800Mi', '520m', '288Mi'], ['3k', 3000, 6, 13, '245m', '2000Mi', '520m', '288Mi'], ['5k', 5000, 9, 21, '250m', '2100Mi', '580m', '288Mi'], ['10k', 10000, 17, 42, '250m', '2100Mi', '615m', '288Mi']]) {
+  for (const [name, tenantCount, ek, rk, rtCpu, rtMem, evCpu, apiMem] of [['1k', 1000, 2, 5, '210m', '1800Mi', '1000m', '288Mi'], ['3k', 3000, 6, 13, '245m', '2000Mi', '1000m', '288Mi'], ['5k', 5000, 9, 21, '250m', '2100Mi', '1000m', '288Mi'], ['10k', 10000, 17, 42, '250m', '2100Mi', '1000m', '288Mi']]) {
     const r = render({ postgresSizing: name, tenantCount, storage: { mode: 'dynamic' }, profile: 'standard' });
     assert.equal(r.status, 0, r.error);
     assert.deepEqual(r.value.inventoryOut.slices, { evaluator: ek, realtime: rk }, name);
@@ -185,6 +185,7 @@ test('tier K defaults and per-slice requests: 1k 2/5, 3k 6/13, 5k 9/21, 10k 17/4
     // Per-slice requests at the ruled slice size; requests only, no CPU limit.
     const rtc = rt.spec.template.spec.containers.find(c => c.name === 'realtime'), evc = ev.spec.template.spec.containers.find(c => c.name === 'evaluator');
     assert.deepEqual([rtc.resources.requests.cpu, rtc.resources.requests.memory], [rtCpu, rtMem]);
+    // One core per evaluator pod: it is single-threaded and soak-measured 0.65-0.98 core at 500 tenants per slice (3k, 6 slices).
     assert.equal(evc.resources.requests.cpu, evCpu);
     // Limit 1.75 x request and heap 0.75 x limit on every long-running Node role (DAY2-RESILIENCE); the CPU is never limited.
     const mib = q => Number(q.slice(0, -2)), heapOf = c => Number(c.command[1].split('=')[1]);

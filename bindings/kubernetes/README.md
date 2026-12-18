@@ -114,7 +114,7 @@ Each slice role runs at least 2 slices. 10k's realtime K 42 is the reason the re
 `slices` value wins, and `evaluatorTenantsPerSlice` wins over the tier for the evaluator. The tier's `appNodeSize` is
 recorded in the inventory, not enforced. The same tiers carry `roleRequests`, each slice's use at the tier's slice
 size: realtime 210m/1800Mi (1k), 245m/2000Mi (3k), 250m/2100Mi (5k, 10k) (memory at the largest slice, every tenant
-watched), evaluator 520m (1k, 3k), 580m (5k) or 615m (10k) (its memory stays the residentMax plan below). Realtime runs with a memory limit of 1.75 x its request and
+watched), evaluator 1000m at every tier (one core: a single-threaded process cannot use more; soak-measured 0.65-0.98 core per pod at 500 tenants per slice, 3k) (its memory stays the residentMax plan below). Realtime runs with a memory limit of 1.75 x its request and
 `--max-old-space-size` = 0.75 x that limit (see the memory rule below). No CPU limit. An authored `resources` value wins per field. A tier's K-change ceiling is 2 x K, at most the role's bound (evaluator 32, realtime 42): the 5k tier's
 realtime ceiling is 42, so the 5k -> 10k doubling (21 -> 42) needs no PostgreSQL restart.
 Basis in the tier file's comment.

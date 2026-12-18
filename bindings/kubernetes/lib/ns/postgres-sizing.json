@@ -33,8 +33,7 @@
     "largest slice (mean + 3 sd: 238 at 1k K 5 -> 1800Mi; 275 at 3k K 13 -> 2000Mi; 284 at 5k K 21 and at 10k K 42 -> 2100Mi), every",
     "tenant watched, rounded up to 100Mi; realtime CPU at KSIZE's rate (350m per 333; steady 0.377-0.403 cores at 366-403 watched) at",
     "the mean slice, rounded up to 5m: 210m at 200 (1k), 245m at 231 (3k), 250m at 238 (5k and 10k, the same slice size). The realtime V8 heap ceiling is",
-    "max(4,288 MiB, ceil(1.26 x request), the evaluator's heapHeadroom) (connection-budget.libsonnet), the V8 default at every tier here. Evaluator CPU 520m =",
-    "1.003-1.037 cores at about 997 served, scaled to 500 (1k, 3k), 556 (5k: 580m) and 588 (10k: 615m); evaluator memory stays the binding's",
+    "max(4,288 MiB, ceil(1.26 x request), the evaluator's heapHeadroom) (connection-budget.libsonnet), the V8 default at every tier here. Evaluator CPU 1000m (maintainer 2026-12-18, SOAK-LATENCY-DIAG, measured): the evaluator is single-threaded, so one core is both its ceiling and its need at the slice sizes here; at 3k with 6 slices (500 tenants per slice) pods used 0.65-0.98 core in steady state (2.9 cores in total on a tenant-clustered fixture, 5.0 once data was live-interleaved, the production state) against the former 520m request, and per-pod CPU orders per-pod p95 latency. The earlier 520m-615m (1.003-1.037 cores at about 997 served, scaled linearly to the slice) understated this: at about 2 m per tenant a slice of 500 or more asks for a core or more, so every tier requests 1000m. evaluator memory stays the binding's",
     "residentMax plan (above launch 2b's 5.3 GiB at 997 scaled to the slice). Requests only: no CPU limit (main-thread-bound",
     "roles, priming runs at ELU near 1). Authored resources win."
   ],
@@ -43,7 +42,7 @@
       "nodeSize": "g-4vcpu-16gb",
       "appNodeSize": "g-8vcpu-32gb",
       "slices": { "evaluator": 2, "realtime": 5 },
-      "roleRequests": { "realtime": { "cpu": "210m", "memory": "1800Mi" }, "evaluator": { "cpu": "520m" } },
+      "roleRequests": { "realtime": { "cpu": "210m", "memory": "1800Mi" }, "evaluator": { "cpu": "1000m" } },
       "requests": { "cpu": "2500m", "memory": "8Gi" },
       "claim": "110Gi",
       "settings": {
@@ -69,7 +68,7 @@
       "nodeSize": "g-8vcpu-32gb",
       "appNodeSize": "g-8vcpu-32gb",
       "slices": { "evaluator": 6, "realtime": 13 },
-      "roleRequests": { "realtime": { "cpu": "245m", "memory": "2000Mi" }, "evaluator": { "cpu": "520m" } },
+      "roleRequests": { "realtime": { "cpu": "245m", "memory": "2000Mi" }, "evaluator": { "cpu": "1000m" } },
       "requests": { "cpu": "4", "memory": "8Gi" },
       "claim": "300Gi",
       "settings": {
@@ -95,7 +94,7 @@
       "nodeSize": "m-8vcpu-64gb",
       "appNodeSize": "g-8vcpu-32gb",
       "slices": { "evaluator": 9, "realtime": 21 },
-      "roleRequests": { "realtime": { "cpu": "250m", "memory": "2100Mi" }, "evaluator": { "cpu": "580m" } },
+      "roleRequests": { "realtime": { "cpu": "250m", "memory": "2100Mi" }, "evaluator": { "cpu": "1000m" } },
       "requests": { "cpu": "6", "memory": "32Gi" },
       "claim": "490Gi",
       "settings": {
@@ -121,7 +120,7 @@
       "nodeSize": "m-16vcpu-128gb",
       "appNodeSize": "g-8vcpu-32gb",
       "slices": { "evaluator": 17, "realtime": 42 },
-      "roleRequests": { "realtime": { "cpu": "250m", "memory": "2100Mi" }, "evaluator": { "cpu": "615m" } },
+      "roleRequests": { "realtime": { "cpu": "250m", "memory": "2100Mi" }, "evaluator": { "cpu": "1000m" } },
       "requests": { "cpu": "12", "memory": "64Gi" },
       "claim": "980Gi",
       "settings": {
