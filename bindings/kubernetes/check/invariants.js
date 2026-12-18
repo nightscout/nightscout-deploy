@@ -23,7 +23,7 @@ function args (argv) {
 }
 
 function tk (root, env, extra = []) {
-  const inputs=['NS_SOURCE_COMMIT','NS_DEMO_IMAGE','NS_PGSTREAM_POSTGRES_IMAGE'];
+  const inputs=['NS_SOURCE_COMMIT','NS_APP_IMAGE','NS_DEMO_IMAGE','NS_PGSTREAM_POSTGRES_IMAGE'];
   if (env.includes('preview')) for(const key of inputs)if(!process.env[key])throw new Error(key+' must name the explicit supplied artifact input');
   try { return JSON.parse(execFileSync('tk', ['eval', env, ...inputs.filter(key=>process.env[key]).flatMap(key=>['--ext-str',key+'='+process.env[key]]), ...extra], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 })); }
   catch (error) {
@@ -254,8 +254,8 @@ function checks (all, inventory, composeDir, envMain) {
     const container = podSpec(w).containers.find(c => c.name === 'evaluator'), env = container.env || [];
     if (env.find(e => e.name === 'NS_EVALUATOR_SLICES')?.value !== String(k)) fail('NS_EVALUATOR_SLICES must equal slices.evaluator');
     if (env.some(e => ['NS_PGSTREAM_EVALUATOR_SLICE', 'NS_PGSTREAM_RECEIVER_URL', 'NS_SLICE_ORDINAL'].includes(e.name))) fail('the evaluator derives its slice and receiver from its hostname and K');
-    // The entrypoint runs directly, with one node flag: the V8 heap ceiling (memory-limits checks its value against the limit).
-    if (container.command?.[0] !== 'node' || !/^--max-old-space-size=\d+$/.test(container.command?.[1] || '') || container.command.slice(2).join(' ') !== 'deploy/multitenant/entrypoint.js evaluator') fail('the evaluator runs the entrypoint directly with one V8 heap ceiling flag');
+    // Core's command runs directly under node, with one node flag: the V8 heap ceiling (memory-limits checks its value against the limit).
+    if (container.command?.[0] !== 'node' || !/^--max-old-space-size=\d+$/.test(container.command?.[1] || '') || container.command.slice(2).join(' ') !== 'bin/nightscout.js multitenant evaluator') fail('the evaluator runs core\'s command directly with one V8 heap ceiling flag');
     if (env.some(e => e.name === 'NODE_OPTIONS')) fail('the evaluator takes no NODE_OPTIONS');
   });
 
@@ -268,7 +268,7 @@ function checks (all, inventory, composeDir, envMain) {
     if (env.NS_SLICE_ORDINAL?.valueFrom?.fieldRef?.fieldPath !== "metadata.labels['apps.kubernetes.io/pod-index']") fail('NS_SLICE_ORDINAL must come from the pod-index label');
     // The realtime heap ceiling: one node flag derived from its memory limit (memory-limits checks its value); never NODE_OPTIONS.
     const container = podSpec(w).containers.find(c => c.name === 'realtime');
-    if (container.command?.[0] !== 'node' || !/^--max-old-space-size=\d+$/.test(container.command?.[1] || '') || container.command.slice(2).join(' ') !== 'deploy/multitenant/entrypoint.js realtime') fail('realtime runs the entrypoint directly with one V8 heap ceiling flag');
+    if (container.command?.[0] !== 'node' || !/^--max-old-space-size=\d+$/.test(container.command?.[1] || '') || container.command.slice(2).join(' ') !== 'bin/nightscout.js multitenant realtime') fail('realtime runs core\'s command directly with one V8 heap ceiling flag');
     if ((container.env || []).some(e => e.name === 'NODE_OPTIONS')) fail('realtime takes no NODE_OPTIONS');
   });
 
@@ -386,7 +386,10 @@ function checks (all, inventory, composeDir, envMain) {
     for (const w of workloads) {
       // Opt-in lab metrics: exactly its two containers, at exactly the digests the inventory declares.
       const lab = inventory.labMetrics?.enabled ? { prometheus: inventory.labMetrics.images.prometheus, 'postgres-exporter': inventory.labMetrics.images.postgresExporter } : {};
-      for (const c of containersOf(podSpec(w))) if (Object.hasOwn(lab, c.name) ? c.image!==lab[c.name] : !['postgres','vault','vault-agent','unseal','nginx'].includes(c.name) && c.image!==inventory.images.app) fail(c.name+' image differs from declared immutable application image');
+      // Serving workloads run the stock application image; a one-shot Job (provision, primer, connector-entry) may run the
+      // deployment tooling image built FROM it.
+      const allowed = w.kind === 'Job' ? [inventory.images.app, inventory.images.tooling] : [inventory.images.app];
+      for (const c of containersOf(podSpec(w))) if (Object.hasOwn(lab, c.name) ? c.image!==lab[c.name] : !['postgres','vault','vault-agent','unseal','nginx'].includes(c.name) && !allowed.includes(c.image)) fail(c.name+' image differs from declared immutable application image');
       const a=w.metadata.annotations||{};
       if (a['nightscout.org/source-commit']!==inventory.sourceCommit || a['nightscout.org/image-deploy-commit']!==inventory.imageDeployCommit || a['nightscout.org/binding-identity']!==inventory.bindingIdentity) fail(id(w)+' provenance annotations differ from inventory');
     }
@@ -396,6 +399,26 @@ function checks (all, inventory, composeDir, envMain) {
     const bootstrap=containersOf(podSpec(workloads.find(w=>w.metadata.name==='provision'))).find(c=>c.name==='bootstrap');
     const env=Object.fromEntries(bootstrap.env.map(e=>[e.name,e.value]));
     if(env.NS_SOURCE_COMMIT!==inventory.sourceCommit || env.NS_DEPLOY_COMMIT!==inventory.imageDeployCommit || env.NS_INPUT_TRANSPORT !== 'writer-driven')fail('bootstrap source/producer identity is missing or wrong');
+  });
+
+  run('stock-image-roles', fail => {
+    // Every serving process runs the stock core image with core's own command (`nightscout multitenant <role>`, through
+    // node for the heap flag); this repository's code (deploy/multitenant, the provision overlay) runs only in the tooling
+    // image, and only in one-shot Jobs.
+    const roles = { api: 'api', realtime: 'realtime', evaluator: 'evaluator', 'tenant-admin': 'tenant-admin', admin: 'admin', vcpool: 'vcpool', ui: 'ui', 'socket-edge': 'socket-edge' };
+    for (const w of workloads) {
+      for (const c of containersOf(podSpec(w))) {
+        const text = JSON.stringify(c.command || []) + JSON.stringify(c.args || []);
+        const deployCode = /deploy\/multitenant|\/run\/ns-overlay\//.test(text);
+        if (deployCode && (w.kind !== 'Job' || c.image !== inventory.images.tooling)) fail(id(w) + ' ' + c.name + ' runs deployment code outside a tooling-image Job');
+        if (c.image === inventory.images.tooling && w.kind !== 'Job') fail(id(w) + ' ' + c.name + ' runs the tooling image in a serving workload');
+        if (!['Deployment', 'StatefulSet'].includes(w.kind) || c.image !== inventory.images.app) continue;
+        const role = w.metadata.labels?.['app.kubernetes.io/component'];
+        if (!Object.hasOwn(roles, role)) continue;
+        const command = (c.command || []).filter(a => !/^--max-old-space-size=\d+$/.test(a));
+        if (command.join(' ') !== 'node bin/nightscout.js multitenant ' + roles[role]) fail(id(w) + ' ' + c.name + ' must run core\'s `nightscout multitenant ' + roles[role] + '`');
+      }
+    }
   });
 
   run('memory-limits', fail => {

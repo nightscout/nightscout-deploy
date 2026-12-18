@@ -50,14 +50,14 @@ its ordinal from the `apps.kubernetes.io/pod-index` label through the downward A
 leaves the env at the old K, and a Pod whose ordinal is at or above K owns nothing. A K change renders a
 new StatefulSet and removes the old one: see "Changing K" below.
 
-At K>1 the binding adds a `socket-edge` Deployment (the Compose `socket-edge.js`, conformance-tested
+At K>1 the binding adds a `socket-edge` Deployment (core's `nightscout multitenant socket-edge`, conformance-tested
 against `slice.js`) that routes each tenant's realtime connections to its owning Pod by its stable
 DNS name `realtime-k<K>-<n>.realtime-peers`; the edge nginx `realtime` upstream points at it, and the
 evaluator receives `NS_REALTIME_SLICE_PEERS` in ordinal order. At K=1 none of this is rendered.
 socket-edge runs min(K, 16) replicas unless `socketEdge.replicas` states a count (1 to 16); every replica
 routes all K slices by the same static map and holds no session state.
-The socket-edge runs the application image's `deploy/multitenant/socket-edge.js` (`static-ownership.js` loads its
-route map). The loader takes any K core's slice function takes (`lib/pool-membership/slice.js`, at most 1024) and has no map
+The socket-edge runs the stock image's `nightscout multitenant socket-edge` (core `lib/server/serve/realtime-route-map.js`
+loads its route map). The loader takes any K core's slice function takes (`lib/pool-membership/slice.js`, at most 1024) and has no map
 size limit of its own. Images built from a deploy commit before the slice-count removal (2026-12-04) refuse a realtime K above
 their fixed bound (8, 32 or 42) when the socket-edge starts, so a K above the image's old bound needs an image built from a
 deploy commit that includes the removal.
@@ -324,9 +324,17 @@ ports and edge/operator to consumer API/realtime ports. Public
 Services and edge routes do not expose private listeners. Actual NetworkPolicy enforcement requires
 a live negative connectivity check.
 
+Two images, both by digest. `images.app` is the stock core image (core's own `Dockerfile` at `sourceCommit`): every
+serving container (api, realtime, evaluator, tenant-admin, admin, vcpool, ui, socket-edge) runs it with core's command,
+`node bin/nightscout.js multitenant <role>` (through node so the binding's V8 heap flag applies), and so does the
+device-status seal CronJob (`node scripts/seal-devicestatus.js`). `images.tooling` is built FROM that image with this
+repository's Compose tree added at `deploy/multitenant` (`bindings/compose/multitenant/Dockerfile`); only one-shot Jobs
+run it: the provision Job's steps, the primer and the connector entry, plus the offline seed below. The render invariant
+`stock-image-roles` refuses deployment code anywhere else (`check/stock-image.test.js`).
+
 Secrets flow into Jobs and roles, never out (decision `provisioning-secrets-in`).
 `scripts/secrets.sh seed` creates the role credentials before apply
-in the application image (`ops/seed.cjs`, which runs the deployment's
+in the tooling image (`ops/seed.cjs`, which runs the deployment's
 `credentials.js` and `render.js`). The provision Job only reads its mounted
 `ns-credentials-postgres` and `ns-credentials-vault` Secrets to create the PostgreSQL roles and the
 Vault tokens with the seeded ids. Vault's own unseal key and root token come from its
@@ -352,7 +360,7 @@ The device-status seal job (`lib/ns/seal.libsonnet`) is always rendered: CronJob
 other credentials: `ns-credentials-seal` (passwords; only the provision Job's bootstrap container mounts it, as an optional
 volume so a fixture restored from before the seal logins still starts) and `ns-config-seal` (connection strings; only the
 CronJob references it, as `NS_DEVICESTATUS_SEAL_URI` and `NS_DEVICESTATUS_SEAL_OWNER_URI`). A restored fixture needs both Secrets
-created, with `scripts/secrets.sh seal-seed <namespace> <app image>` after its Secrets are imported and before the stores are
+created, with `scripts/secrets.sh seal-seed <namespace> <tooling image>` after its Secrets are imported and before the stores are
 installed (it adds those two and changes no other Secret; both present is a no-op, one present is refused), and `bootstrap`
 (the provision Job) run once before its first seal run. Maintenance health: a missing partition for tomorrow, or a failed
 tenant, exits 1 with `nextDayPartition` false in the job's one JSON log line, which shows as a failed Job (`kubectl get jobs`);
@@ -362,8 +370,8 @@ The legacy move controller (core `lib/legacy-move`) is on in admin as on Compose
 `ns-credentials-migration` (only the provision Job's bootstrap container mounts it, optional; bootstrap creates the login
 `ns_migration`, a member of `nightscout_migration`), and the admin document `ns_migration_pg` in `ns-config-admin`. Admin carries
 `NS_MIGRATION_MULTITENANT_URL=http://api:1337` and core's comparator. The cohort history load (core C6(3), ruled
-2026-12-01) runs as admin's child and writes as the migration login: `NS_MIGRATION_LOADER` is
-`node deploy/multitenant/load-as-migration.js`, which reads its target from `ns_migration_pg` in the process (no
+2026-12-01) runs as admin's child and writes as the migration login: `NS_MIGRATION_LOADER` is unset, so core runs its
+own `nightscout load` with its target from `ns_migration_pg` in the process (core `lib/legacy-move` loaderOf; no
 connection string is rendered). The load's restore-mode inserts are the grants of `nightscout_migration` in core's baseline. Archives
 go to a 1 GiB disk-backed scratch volume at `/run/ns-migration-out`. Each cohort tenant's root secret (`<id>`) and legacy
 environment (`<id>.json`) come from the optional Secret `ns-migration-cohort`, mounted at `/run/ns-migration-cohort`,
@@ -507,9 +515,9 @@ performed by the offline checks above.
 
 1. Inspect the exact rendered objects/inventory and environment preflight. Create only the owned
    Namespace and explicit trust/policy/ConfigMap/store objects. Do not borrow existing workload state.
-2. Operator runs `scripts/secrets.sh seed <namespace> <app image>` with explicit `NS_KUBE_CONTEXT`,
+2. Operator runs `scripts/secrets.sh seed <namespace> <tooling image>` with explicit `NS_KUBE_CONTEXT`,
    matching `NS_RUN_ID` and the binding's `NS_APPLICATION_TOPOLOGY`. The helper verifies Namespace
-   ownership, refuses existing Secrets, and needs docker with the application image locally.
+   ownership, refuses existing Secrets, and needs docker with the tooling image locally.
 3. Apply everything once. The provision Job's bootstrap reaches the Vault API over TLS at the
    headless `vault-bootstrap` Service, including during unseal; the serving Service uses Vault
    health readiness. The fixture certificate covers both Service names. The Job completes after

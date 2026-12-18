@@ -200,7 +200,7 @@ test('evaluator memory request and resident limit bound the busiest slice, not t
     const request = Math.ceil(1483 + 4.97 * bound);
     assert.equal(evaluator.resources.requests.memory, request + 'Mi');
     assert.equal(evaluator.resources.limits.memory, Math.ceil(1.75 * request) + 'Mi');
-    assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=' + Math.floor(0.75 * Math.ceil(1.75 * request)), 'deploy/multitenant/entrypoint.js', 'evaluator']);
+    assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=' + Math.floor(0.75 * Math.ceil(1.75 * request)), 'bin/nightscout.js', 'multitenant', 'evaluator']);
     // Occupancy: hash-owned rosters (any ids) fit the rendered limit.
     for (const label of ['a', 'b', 'c']) assert.equal(shortfall(r, roster(tenants, label), k), 0, `${tenants}/${k}/${label}`);
   }
@@ -246,7 +246,7 @@ test('evaluator V8 heap ceiling: 10k tenants at K=8 is 0.75 x its limit, above t
   assert.equal(evaluator.resources.requests.memory, '8437Mi', 'ceil(1483 + 4.97 x 1399)');
   assert.equal(evaluator.resources.limits.memory, '14765Mi', 'ceil(1.75 x 8437)');
   assert.equal(heapOf(evaluator), 11073, 'floor(0.75 x 14765)');
-  assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=11073', 'deploy/multitenant/entrypoint.js', 'evaluator'], 'a node flag, entrypoint run directly');
+  assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=11073', 'bin/nightscout.js', 'multitenant', 'evaluator'], 'a node flag, entrypoint run directly');
   assert.ok(heapOf(evaluator) > mib(evaluator.resources.requests.memory) && heapOf(evaluator) > DEFAULT_V8_HEAP_MB);
   assert.ok(!envOf(evaluator, 'NODE_OPTIONS').length, 'no NODE_OPTIONS');
 });
@@ -286,7 +286,7 @@ test('evaluator V8 heap ceiling: 10k tenants at K=20 (realtime K=8) renders its 
   assert.equal(r.value.components.evaluator.statefulset.spec.replicas, 20);
   assert.equal(residentOf(r), 599);
   assert.equal(evaluator.resources.requests.memory, '4461Mi', 'ceil(1483 + 4.97 x 599)');
-  assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=5855', 'deploy/multitenant/entrypoint.js', 'evaluator']);
+  assert.deepEqual(evaluator.command, ['node', '--max-old-space-size=5855', 'bin/nightscout.js', 'multitenant', 'evaluator']);
   assert.equal(evaluator.resources.limits.memory, '7807Mi', 'ceil(1.75 x 4461)');
   // K follows the inputs (C5(6), 2026-12-04): realtime K 42 and 43 render; core's slice limit is check/k-follows-render.test.js.
   for (const rk of [42, 43]) assert.equal(render({ tenantCount: 10000, apiReplicas: 2, slices: { evaluator: 20, realtime: rk } }).status, 0, 'realtime K=' + rk + ' renders');

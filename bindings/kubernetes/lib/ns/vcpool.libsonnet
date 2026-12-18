@@ -83,7 +83,7 @@
         name: 'vcpool',
         image: base.image,
         imagePullPolicy: 'IfNotPresent',
-        command: ['node', 'deploy/multitenant/entrypoint.js', 'vcpool'],
+        command: ['node', 'bin/nightscout.js', 'multitenant', 'vcpool'],
         env: [
           { name: 'NODE_EXTRA_CA_CERTS', value: '/run/ns-ca/ca.crt' },
           { name: 'NS_SERVE_INTERNAL_HOST', value: '0.0.0.0' },
@@ -120,7 +120,7 @@
           restartPolicy: 'Never', automountServiceAccountToken: false, enableServiceLinks: false,
           securityContext: template.securityContext,
           containers: [{
-            name: 'connector-entry', image: base.image, imagePullPolicy: 'IfNotPresent', securityContext: hardened,
+            name: 'connector-entry', image: c.images.tooling, imagePullPolicy: 'IfNotPresent', securityContext: hardened,
             command: ['node', 'deploy/multitenant/connector-entry.js'],
             env: [
               { name: 'NS_PRIMER_STATE', value: '/run/ns-client' },

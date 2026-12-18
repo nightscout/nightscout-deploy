@@ -10,7 +10,9 @@ nightscout.new({
   images: {
     // Explicit artifact input. The historical stock image cannot run maintained CDC.
     postgres: std.extVar('NS_PGSTREAM_POSTGRES_IMAGE'),
-    // Supply the already-qualified core/deploy image; rendering does not build it.
-    app: std.extVar('NS_DEMO_IMAGE'),
+    // Supply the already-qualified stock core image; rendering does not build it.
+    app: std.extVar('NS_APP_IMAGE'),
+    // The deployment tooling image built FROM that image (Compose tree's Dockerfile).
+    tooling: std.extVar('NS_DEMO_IMAGE'),
   },
 })

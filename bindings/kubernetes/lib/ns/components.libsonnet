@@ -226,7 +226,7 @@
           spec+: { replicas: replicas, selector: { matchLabels: label('socket-edge') }, template+: {
             metadata: { labels: label('socket-edge') },
             spec+: { containers: [x + {
-              command: ['node', '-r', './deploy/multitenant/load-env.js', 'deploy/multitenant/socket-edge.js'],
+              command: ['node', 'bin/nightscout.js', 'multitenant', 'socket-edge'],
               env+: [
                 { name: 'NS_REALTIME_STATIC_COUNT', value: std.toString(k) },
                 { name: 'NS_REALTIME_STATIC_ROUTE_MAP', value: std.manifestJsonMinified({ version: 1, rule: 'sha256-range-v1', count: k, upstreams: upstreams }) },

@@ -3,9 +3,10 @@
 // the migration login's password (ns-credentials-migration, provision only) and the admin document ns_migration_pg; the
 // bootstrap mounts the password (optional, so an older fixture's Secrets still apply); admin carries the controller's
 // multitenant URL and core's comparator. The cohort history load (core C6(3), ruled 2026-12-01) runs as admin's child under
-// the migration login through deploy/multitenant/load-as-migration.js, with a scratch volume and the optional cohort Secret.
+// the migration login: NS_MIGRATION_LOADER unset, core's own `nightscout load` (lib/legacy-move loaderOf), with a scratch volume
+// and the optional cohort Secret.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { execFileSync } = require('node:child_process');
-const root = path.resolve(__dirname, '..'), multitenant = path.resolve(root, '../compose/multitenant');
+const root = path.resolve(__dirname, '..');
 const show = expression => JSON.parse(execFileSync('tk', ['eval', 'environments/synthetic', '-e', expression], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 }));
 
 test('admin carries the move controller settings Compose gives it, and the cohort loader as the migration login', () => {
@@ -13,8 +14,7 @@ test('admin carries the move controller settings Compose gives it, and the cohor
   const env = Object.fromEntries(container.env.filter(e => 'value' in e).map(e => [e.name, e.value]));
   assert.equal(env.NS_MIGRATION_MULTITENANT_URL, 'http://api:1337');
   assert.equal(env.NS_MIGRATION_COMPARATOR, 'node bin/nightscout.js compare');
-  assert.equal(env.NS_MIGRATION_LOADER, 'node deploy/multitenant/load-as-migration.js');
-  assert.ok(fs.existsSync(path.join(multitenant, 'load-as-migration.js')));
+  assert.ok(!container.env.some(e => e.name === 'NS_MIGRATION_LOADER'), 'core\'s default loader');
   // No connection string is rendered: the loader's target is read from ns_migration_pg in the process.
   assert.ok(!container.env.some(e => /^NS_LOAD_/.test(e.name)));
   assert.ok(!JSON.stringify(container.env).includes('postgres://'));

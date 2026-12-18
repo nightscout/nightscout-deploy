@@ -6,7 +6,7 @@
 # removed on exit.
 #
 #   NS_KUBE_CONTEXT=<explicit> NS_RUN_ID=<rendered> \
-#     scripts/secrets.sh seed <namespace> <app image>
+#     scripts/secrets.sh seed <namespace> <tooling image>
 #
 # For evaluator K>1 also set NS_EVALUATOR_WORKERS=<slices.evaluator>. For the opt-in vcpool role
 # (vcpool.enabled) set NS_VCPOOL=1: it adds ns-credentials-vcpool (mounted only by the provision Job)
@@ -20,7 +20,7 @@
 # (its password; mounted only by the provision Job, whose bootstrap creates the login and its grants); its connection
 # string is the admin document ns_migration_pg in ns-config-admin, which turns the controller on.
 #
-# `scripts/secrets.sh seal-seed <namespace> <app image>` adds only those two Secrets to a namespace whose other Secrets
+# `scripts/secrets.sh seal-seed <namespace> <tooling image>` adds only those two Secrets to a namespace whose other Secrets
 # already exist (a fixture restored from before the seal logins, after the fixture's Secrets are imported and before
 # the stores or the provision Job are installed). Idempotent: when both exist it changes nothing; when exactly one exists
 # it refuses. No other Secret is read, created or replaced. The provision Job then creates the logins (bootstrap, existing path).
@@ -30,7 +30,7 @@
 # and the Vault token ids; mounted only by the provision Job), ns-config-<role> (each role's
 # credentials, scoped by role) and ns-signing-secret: the deployment signing secret (decision
 # deployment-signing-secret), one object mounted into api, admin and tenant-admin. Requires Docker
-# and the application image locally.
+# and the deployment tooling image (images.tooling: the stock image plus this binding's Compose tree) locally.
 #
 # A fixture restore does not run this script: it re-creates the seed run's Secrets, including
 # ns-signing-secret, whose secret derived the public keys in the restored PostgreSQL (issuers refuse
@@ -40,7 +40,7 @@
 set -euo pipefail
 umask 077
 
-usage() { echo "usage: $0 seed|seal-seed <namespace> <app image>" >&2; exit 64; }
+usage() { echo "usage: $0 seed|seal-seed <namespace> <tooling image>" >&2; exit 64; }
 [ $# -eq 3 ] && { [ "$1" = seed ] || [ "$1" = seal-seed ]; } || usage
 mode=$1 ns=$2 image=$3
 : "${NS_KUBE_CONTEXT:?Supply an explicit operator kube context}"
@@ -99,7 +99,7 @@ if [ -n "${NS_VCPOOL:-}" ]; then
   vcpool_env=(-e NS_VCPOOL=1)
 fi
 
-# Prepare per-role credentials offline in the application image.
+# Prepare per-role credentials offline in the tooling image (it carries deploy/multitenant).
 mkdir -m 700 "$work/seed"
 docker run --rm --network none --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" -w /opt/app \
   -v "$work/seed:/seed" -v "$here/ops:/run/ns-overlay:ro" ${evaluator_env[@]+"${evaluator_env[@]}"} ${vcpool_env[@]+"${vcpool_env[@]}"} \

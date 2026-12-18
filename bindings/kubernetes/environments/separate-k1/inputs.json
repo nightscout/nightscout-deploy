@@ -7,6 +7,7 @@
   "runId": "k1-components-tiny",
   "images": {
     "app": "example.invalid/nightscout@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "tooling": "example.invalid/nightscout-deploy-tooling@sha256:3333333333333333333333333333333333333333333333333333333333333333",
     "postgres": "example.invalid/postgres-wal2json@sha256:2222222222222222222222222222222222222222222222222222222222222222"
   },
   "storage": {

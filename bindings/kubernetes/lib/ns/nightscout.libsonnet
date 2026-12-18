@@ -29,9 +29,14 @@
     // Core commit the image is built from (the Compose tree's SOURCE.md).
     sourceCommit: null,  // required: 40 hex
     images: {
-      // The Compose image, built by the Compose tree's build.js and re-tagged by the source
-      // commit before it is loaded into the cluster: an exact tag, never :local or :latest.
+      // The stock core image (core's Dockerfile at sourceCommit), by digest: every serving
+      // container (api, realtime, evaluator, tenant-admin, admin, vcpool, ui, socket-edge) and the
+      // device-status seal job run it with core's command, `nightscout multitenant <role>`.
       app: null,  // required
+      // The deployment tooling image, built FROM images.app with this binding's Compose tree added
+      // (bindings/compose/multitenant/Dockerfile): the provision Job's steps, the primer and the
+      // connector entry, which run this repository's code. Required, by digest.
+      tooling: null,  // required
       // Same digests as ../../compose/multitenant/compose.yaml.
       postgres: null,  // required: supplied maintained PostgreSQL image digest
       vault: 'hashicorp/vault@sha256:962a92876e168d68eaaa24b0b8b49bbce1cb63024060a67bba95cd158a366fc2',
@@ -218,6 +223,7 @@
            'postgresMaxConnections must be an integer from 44 to 262143 (PostgreSQL MAX_BACKENDS), leaving at least one ordinary connection',
     assert std.isString(c.sourceCommit) && std.length(c.sourceCommit) == 40 && std.length([x for x in std.stringChars(c.sourceCommit) if !std.member(std.stringChars('0123456789abcdef'),x)]) == 0 : 'sourceCommit must be the full 40-hex commit',
     assert std.isString(c.images.app) && std.length(std.split(c.images.app, '@')) == 2 && std.startsWith(std.split(c.images.app, '@')[1], 'sha256:') && std.length(std.split(c.images.app, '@')[1]) == 71 : 'images.app requires an immutable manifest digest',
+    assert std.isString(c.images.tooling) && std.length(std.split(c.images.tooling, '@')) == 2 && std.startsWith(std.split(c.images.tooling, '@')[1], 'sha256:') && std.length(std.split(c.images.tooling, '@')[1]) == 71 : 'images.tooling requires an immutable manifest digest',
     assert std.isString(c.images.postgres) && std.length(std.split(c.images.postgres, '@')) == 2 && std.startsWith(std.split(c.images.postgres, '@')[1], 'sha256:') && std.length(std.split(c.images.postgres, '@')[1]) == 71 : 'images.postgres requires an explicit maintained PostgreSQL image digest',
 
     local uid = 1000,
@@ -248,39 +254,24 @@
     local ca = { name: 'ns-ca', secret: { secretName: 'ns-ca', defaultMode: 292 } },
     local caMount = { name: 'ns-ca', mountPath: '/run/ns-ca', readOnly: true },
 
-    // Serving roles mount Secrets directly. Only the standalone UI preloader
-    // needs its JSON files copied into a private memory-backed directory.
+    // Every role, the ui included, mounts its Secret directly: core reads a secret as the variable,
+    // <NAME>_FILE, or the file <NS_SECRETS_DIR>/<name lower> (default /run/ns-config).
     local configVolumes(role) = [
       { name: 'secret-' + role, secret: { secretName: 'ns-config-' + role, defaultMode: 288 } },
-      { name: 'config-' + role, emptyDir: { medium: 'Memory', sizeLimit: '1Mi' } },
     ],
-    // The standalone UI reads a strict private env.json. The primer only
-    // reads its public origin settings and mounts its Secret directly.
-    local installUi = {
-      name: 'install-config', image: c.images.app, imagePullPolicy: 'IfNotPresent',
-      command: ['node', '-e', |||
-        const fs=require('node:fs'),dir='/run/ns-config/ui/d';
-        fs.mkdirSync(dir,{recursive:true,mode:0o700});
-        for(const file of ['config.json','env.json']){
-          fs.writeFileSync(dir+'/'+file,fs.readFileSync('/run/ns-secret/ui/'+file),{mode:0o400});
-        }
-      |||],
-      securityContext: hardened,
-      volumeMounts: [{ name: 'secret-ui', mountPath: '/run/ns-secret/ui', readOnly: true }, { name: 'config-ui', mountPath: '/run/ns-config/ui' }],
-    },
     local secretMount(role) = { name: 'secret-' + role, mountPath: '/run/ns-config', readOnly: true },
     // The deployment signing secret (decision deployment-signing-secret): one Secret, seeded once
     // (scripts/secrets.sh), mounted only into the roles that issue tokens (api, admin,
     // tenant-admin; components.libsonnet keeps it for api and tenant-admin). No Vault path.
     local signing = { name: 'ns-signing', secret: { secretName: 'ns-signing-secret', defaultMode: 288 } },
     local signingMount = { name: 'ns-signing', mountPath: '/run/ns-signing', readOnly: true },
-    local configMount(role) = { name: 'config-' + role, mountPath: '/run/ns-config', subPath: 'd', readOnly: true },
 
     local roleContainer(role, ports, extraEnv=[]) = {
       name: role,
       image: c.images.app,
       imagePullPolicy: 'IfNotPresent',
-      command: ['node', 'deploy/multitenant/entrypoint.js', role],
+      // Core's command, through node so the binding's heap flag applies (heapCommand below).
+      command: ['node', 'bin/nightscout.js', 'multitenant', role],
       env: [{ name: 'NODE_EXTRA_CA_CERTS', value: '/run/ns-ca/ca.crt' }] + extraEnv,
       ports: ports,
       // Probes: components.libsonnet (httpGet on the role's private listener, /healthz/*).
@@ -626,7 +617,7 @@
                 image: c.images.app,
                 imagePullPolicy: 'IfNotPresent',
                 // Source-owned registry admin, with only the private bind address adapted.
-                command: ['node', 'deploy/multitenant/entrypoint.js', 'admin'],
+                command: ['node', 'bin/nightscout.js', 'multitenant', 'admin'],
 
                 ports: [{ name: 'int-admin', containerPort: 1342 }],
                 env: [
@@ -643,10 +634,10 @@
                   { name: 'NS_MIGRATION_MULTITENANT_URL', value: 'http://api:1337' },
                   { name: 'NS_MIGRATION_COMPARATOR', value: 'node bin/nightscout.js compare' },
                   // The cohort history load (core C6(3), ruled 2026-12-01): admin's child, writing as the migration
-                  // login. The wrapper takes its target from ns_migration_pg; no connection string is rendered. Archives go to a
+                  // login. NS_MIGRATION_LOADER unset: core runs `nightscout load` with its target from ns_migration_pg
+                  // (lib/legacy-move loaderOf); no connection string is rendered. Archives go to a
                   // disk-backed scratch volume; each cohort tenant's root secret (<id>) and legacy environment
                   // (<id>.json) come from the optional Secret ns-migration-cohort, which the operator creates.
-                  { name: 'NS_MIGRATION_LOADER', value: 'node deploy/multitenant/load-as-migration.js' },
                   { name: 'NS_MIGRATION_OUTPUT_DIR', value: '/run/ns-migration-out' },
                   { name: 'NS_MIGRATION_CREDENTIALS_DIR', value: '/run/ns-migration-cohort' },
                   { name: 'NS_MIGRATION_SETTINGS_DIR', value: '/run/ns-migration-cohort' },
@@ -688,12 +679,12 @@
               automountServiceAccountToken: false,
               enableServiceLinks: false,
               securityContext: podSecurity,
-              initContainers: [installUi],
               containers: [{
                 name: 'ui',
                 image: c.images.app,
                 imagePullPolicy: 'IfNotPresent',
-                command: ['node', '-r', './deploy/multitenant/load-env.js', 'deploy/multitenant/ui.js'],
+                // The registry login is the secret file ns_ui_registry_pg in ns-config-ui.
+                command: ['node', 'bin/nightscout.js', 'multitenant', 'ui'],
                 env: [
                   { name: 'NODE_EXTRA_CA_CERTS', value: '/run/ns-ca/ca.crt' },
                   { name: 'UI_HOSTNAME', value: '0.0.0.0' },
@@ -704,7 +695,7 @@
                 ports: [{ name: 'http-ui', containerPort: 1340 }],
                 readinessProbe: { httpGet: { path: '/healthz', port: 'http-ui' }, periodSeconds: 2, timeoutSeconds: 2, failureThreshold: 30 },
                 securityContext: hardened,
-                volumeMounts: [configMount('ui'), tmpMount],
+                volumeMounts: [secretMount('ui'), tmpMount],
               }],
               volumes: configVolumes('ui') + [tmp],
             },
@@ -813,7 +804,7 @@
               securityContext: podSecurity,
               local step(name, command, env) = {
                 name: name,
-                image: c.images.app,
+                image: c.images.tooling,
                 imagePullPolicy: 'IfNotPresent',
                 command: command,
                 env: [
@@ -924,7 +915,7 @@
             securityContext: podSecurity,
 
             containers: [{
-              name: jobName, image: c.images.app, imagePullPolicy: 'IfNotPresent', securityContext: hardened,
+              name: jobName, image: c.images.tooling, imagePullPolicy: 'IfNotPresent', securityContext: hardened,
               command: command,
               volumeMounts: [{ name: 'secret-primer', mountPath: '/run/ns-primer', readOnly: true }, tmpMount] + std.get(extra, 'mounts', []),
             } + std.get(extra, 'container', {})],
@@ -1125,7 +1116,7 @@
           evaluator: ['ns_evaluator_pg','ns_outbox_pg','ns_suppression_pg','ns_activity_pg','ns_display_pg','ns_lifetime_pg'],
           'tenant-admin': ['ns_owner_writer_pg','ns_owner_reader_pg','ns_owner_credentials_pg','ns_owner_settings_pg','ns_lifetime_pg','vault-token'],
           admin: ['ns_provisioner_pg','ns_ownership_pg','ns_connector_sources_pg','ns_management_sessions_pg','ns_migration_pg','vault-token'],
-          ui: ['env.json','config.json'], primer: ['config.json'],
+          ui: ['ns_ui_registry_pg','config.json'], primer: ['config.json'],
           'devicestatus-seal': ['ns_devicestatus_seal_uri','ns_devicestatus_seal_owner_uri'],
         } + (if (import 'vcpool.libsonnet').enabled(c) then { vcpool: ['ns_vcpool_secrets_pg','ns_vcpool_activity_pg','ns_vcpool_definitions_pg','vcpool-token'] } else {}),
         [if (import 'vcpool.libsonnet').enabled(c) then 'vcpool']: (import 'vcpool.libsonnet').settings(c),

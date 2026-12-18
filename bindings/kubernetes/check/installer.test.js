@@ -1,7 +1,7 @@
 'use strict';
-const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+const test = require('node:test'), assert = require('node:assert/strict'), path = require('node:path');
 const { execFileSync } = require('node:child_process');
-test('admin uses its mounted Secret and pod IP; standalone UI receives private regular files', t => {
+test('admin uses its mounted Secret and pod IP; the ui mounts its Secret directly and runs core\'s command', () => {
   const root = path.resolve(__dirname, '..');
   const rendered = JSON.parse(execFileSync('tk', ['eval', 'environments/synthetic'], { cwd: root }));
   const {documents} = JSON.parse(execFileSync('tk', ['eval', 'environments/synthetic', '-e', 'inventory'], { cwd: root }));
@@ -17,16 +17,13 @@ test('admin uses its mounted Secret and pod IP; standalone UI receives private r
   assert.equal(app.env.find(row => row.name === 'NS_VAULT_TOKEN_FILE').value, '/run/ns-vault/token');
   assert.equal(app.env.find(row => row.name === 'ADMIN_HOSTNAME').valueFrom.fieldRef.fieldPath, 'status.podIP');
   assert(app.volumeMounts.some(m => m.name === 'secret-admin' && m.mountPath === '/run/ns-config' && m.readOnly));
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-install-ui-'));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  fs.mkdirSync(tmp + '/secret/ui/..data', { recursive: true });
-  for (const name of ['config.json', 'env.json']) {
-    fs.writeFileSync(tmp + '/secret/ui/..data/' + name, '{}');
-    fs.symlinkSync('..data/' + name, tmp + '/secret/ui/' + name);
-  }
-  const install = rendered.ui.deployment.spec.template.spec.initContainers[0].command;
-  execFileSync('node', ['-e', install[2].replaceAll('/run/ns-secret', tmp + '/secret').replaceAll('/run/ns-config', tmp + '/config')]);
-  const file = fs.lstatSync(tmp + '/config/ui/d/env.json');
-  assert(file.isFile() && !file.isSymbolicLink());
-  assert.equal(file.mode & 0o777, 0o400);
+  // The stock image's ui reads UI_PUBLIC_CONFIG and the registry login as a secret file (<NS_SECRETS_DIR>/ns_ui_registry_pg,
+  // default /run/ns-config): no preloader, no copy into a private directory.
+  const ui = rendered.ui.deployment.spec.template.spec;
+  assert.equal(ui.initContainers, undefined);
+  assert.deepEqual(ui.containers[0].command.filter(a => !a.startsWith('--max-old-space-size=')), ['node', 'bin/nightscout.js', 'multitenant', 'ui']);
+  assert(ui.containers[0].volumeMounts.some(m => m.name === 'secret-ui' && m.mountPath === '/run/ns-config' && m.readOnly && !m.subPath));
+  assert.deepEqual(ui.volumes.find(v => v.name === 'secret-ui').secret, { secretName: 'ns-config-ui', defaultMode: 288 });
+  assert.equal(ui.containers[0].env.find(row => row.name === 'UI_PUBLIC_CONFIG').value, '/run/ns-config/config.json');
+  assert.deepEqual(documents.ui, ['ns_ui_registry_pg', 'config.json']);
 });

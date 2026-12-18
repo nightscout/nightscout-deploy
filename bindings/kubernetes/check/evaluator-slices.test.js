@@ -33,7 +33,7 @@ test('evaluator K=1: one Pod, entrypoint run directly, headless intake, explicit
   assert.equal(JSON.stringify(one.value), JSON.stringify(base.value));
   const set = base.value.components.evaluator.statefulset, container = evaluatorOf(base.value);
   assert.equal(set.spec.replicas, 1); assert.equal(set.spec.serviceName, 'evaluator');
-  assert.deepEqual(container.command, ['node', '--max-old-space-size=' + base.inventory.connectionBudget.evaluator.heapMiB, 'deploy/multitenant/entrypoint.js', 'evaluator']);
+  assert.deepEqual(container.command, ['node', '--max-old-space-size=' + base.inventory.connectionBudget.evaluator.heapMiB, 'bin/nightscout.js', 'multitenant', 'evaluator']);
   assert.equal(env(container, 'NS_EVALUATOR_SLICES').value, '1');
   const intake = base.value.components.evaluator.intake;
   assert.equal(intake.metadata.name, 'evaluator'); assert.equal(intake.spec.clusterIP, 'None'); assert.equal(intake.spec.publishNotReadyAddresses, true);
@@ -59,7 +59,7 @@ test('evaluator K=2,3,9,16,20,32: hostname ordinal and one K; the slices cover e
       const set = r.value.components.evaluator.statefulset, container = evaluatorOf(r.value);
       assert.equal(set.spec.replicas, k, 'replicas and K come from one value');
       assert.equal(env(container, 'NS_EVALUATOR_SLICES').value, String(k), 'K is one rendered environment value');
-      assert.deepEqual(container.command, ['node', '--max-old-space-size=' + r.inventory.connectionBudget.evaluator.heapMiB, 'deploy/multitenant/entrypoint.js', 'evaluator'], 'no shell shim; one heap flag');
+      assert.deepEqual(container.command, ['node', '--max-old-space-size=' + r.inventory.connectionBudget.evaluator.heapMiB, 'bin/nightscout.js', 'multitenant', 'evaluator'], 'no shell shim; one heap flag');
       for (const name of ['NS_PGSTREAM_EVALUATOR_SLICE', 'NS_PGSTREAM_RECEIVER_URL', 'NS_EVALUATOR_POD_INDEX', 'NS_SLICE_ORDINAL']) assert(!env(container, name), name);
       assert.equal(tenants.filter(slice.predicate(k, k)).length, 0, 'ordinal K owns nothing and is not refused');
       const owners = tenants.map(tenant => Array.from({ length: k }, (_, ordinal) => ordinal).filter(ordinal => slice.predicate(k, ordinal)(tenant)));
@@ -112,9 +112,9 @@ test('evaluator heap ceiling invariant: green as rendered, red without the flag 
   const request = Number(container.resources.requests.memory.slice(0, -2)), limit = Number(container.resources.limits.memory.slice(0, -2));
   assert.equal(limit, Math.ceil(1.75 * request));
   assert.equal(command[1], '--max-old-space-size=' + Math.floor(0.75 * limit));
-  container.command = ['node', 'deploy/multitenant/entrypoint.js', 'evaluator'];
+  container.command = ['node', 'bin/nightscout.js', 'multitenant', 'evaluator'];
   assert.match(failing(r.value), /evaluator needs exactly one V8 heap ceiling flag right after node/, 'no flag: red');
-  container.command = ['node', '--max-old-space-size=' + (Math.floor(0.75 * limit) + 1), 'deploy/multitenant/entrypoint.js', 'evaluator'];
+  container.command = ['node', '--max-old-space-size=' + (Math.floor(0.75 * limit) + 1), 'bin/nightscout.js', 'multitenant', 'evaluator'];
   assert.match(failing(r.value), /V8 heap ceiling \d+ MiB is above 0.75 x its memory limit/, 'one MiB over: red');
   container.command = command;
   const kept = container.resources.limits;
@@ -144,7 +144,7 @@ test('realtime heap ceiling: 0.75 x its limit (1.75 x the tier request); no tier
   assert.equal(plan.memoryRequestMiB + 'Mi', container.resources.requests.memory, 'the plan reads the tier request');
   assert.equal(container.resources.requests.memory, '2000Mi');
   assert.equal(container.resources.limits.memory, '3500Mi');
-  assert.deepEqual(container.command, ['node', '--max-old-space-size=2625', 'deploy/multitenant/entrypoint.js', 'realtime']);
+  assert.deepEqual(container.command, ['node', '--max-old-space-size=2625', 'bin/nightscout.js', 'multitenant', 'realtime']);
   assert.equal(plan.heapMiB, 2625);
   assert.ok(!(container.env || []).some(e => e.name === 'NODE_OPTIONS'));
   // No tier: 400 + 5.7 x busiest slice (mean + 3 sd), rounded up to 100 MiB; soak s6's 200 tenants at K 2 gives 1,100 (measured 1,080).
@@ -154,9 +154,9 @@ test('realtime heap ceiling: 0.75 x its limit (1.75 x the tier request); no tier
   const failing = value => checks(manifests(value), r.inventory, composeDir, {}).filter(x => x.failures.length).map(x => x.failures.join('; ')).join('\n');
   assert.equal(failing(r.value), '');
   const command = container.command;
-  container.command = ['node', 'deploy/multitenant/entrypoint.js', 'realtime'];
-  assert.match(failing(r.value), /realtime runs the entrypoint directly with one V8 heap ceiling flag/, 'no flag: red');
-  container.command = ['node', '--max-old-space-size=2626', 'deploy/multitenant/entrypoint.js', 'realtime'];
+  container.command = ['node', 'bin/nightscout.js', 'multitenant', 'realtime'];
+  assert.match(failing(r.value), /realtime runs core's command directly with one V8 heap ceiling flag/, 'no flag: red');
+  container.command = ['node', '--max-old-space-size=2626', 'bin/nightscout.js', 'multitenant', 'realtime'];
   assert.match(failing(r.value), /V8 heap ceiling 2626 MiB is above 0.75 x its memory limit 3500Mi/);
   container.command = command;
   container.resources.requests.memory = '5Gi';
