@@ -56,15 +56,27 @@ const API_FIXED = 10;
 const REALTIME_FIXED = 5;
 const EVALUATOR_FIXED = 6;
 const TRANSIENT_PER_PROCESS = 3;
+// Roles Compose runs as single processes beside api, realtime and evaluator, with the fixed pool totals the
+// Kubernetes plan counts (connection-budget.libsonnet `fixed`; core 90ec9056b for ui and socket-edge):
+// ui 4 (registry reader 2 lib/server/serve/ui-registry.js:66 + display-settings reader 2 ui-registry.js:81, whose
+// pool.max effective-postgres.js:37 honours) and socket-edge 2 (the registry reader, ui-registry.js:66), neither with
+// transient clients (/healthz is static); tenant-admin 40 and admin 15 (fixed literals, carried from the Kubernetes
+// figures read at core 80972e7ae, not re-read here) and vcpool 10 (one login, three pools, vcpool.js), each with
+// transient clients. Compose runs one ui, one tenant-admin and one admin, one socket-edge when realtime workers are
+// selected (realtime-workers.js services), and one vcpool when prepared with NS_VCPOOL=1.
+const SINGLE_FIXED = Object.freeze({ ui: 4, socketEdge: 2, tenantAdmin: 40, admin: 15, vcpool: 10 });
+const SINGLE_TRANSIENT = Object.freeze({ ui: 0, socketEdge: 0, tenantAdmin: TRANSIENT_PER_PROCESS, admin: TRANSIENT_PER_PROCESS, vcpool: TRANSIENT_PER_PROCESS });
 function poolMax (source, role) {
   const raw = source['NS_POOL_' + role + '_MAX'];
   if (raw === undefined || raw === '') return POOL_DEFAULTS[role];
   if (typeof raw !== 'string' || !/^[1-9][0-9]{0,3}$/.test(raw)) fail('NS_POOL_' + role + '_MAX must be a whole number 1..9999');
   return Number(raw);
 }
-function connectionBudget ({ apiReplicas = 1, realtimeWorkers = 1, evaluatorWorkers = 1 } = {}, source = process.env) {
+function connectionBudget ({ apiReplicas = 1, realtimeWorkers = 1, evaluatorWorkers = 1, ui = 0, socketEdge = 0, tenantAdmin = 0, admin = 0, vcpool = 0 } = {}, source = process.env) {
   const pool = role => poolMax(source, role);
-  return apiReplicas * (2 * pool('API') + API_FIXED + pool('OPERATION') + TRANSIENT_PER_PROCESS) +
+  const single = { ui, socketEdge, tenantAdmin, admin, vcpool };
+  return Object.keys(single).reduce((sum, role) => sum + single[role] * (SINGLE_FIXED[role] + SINGLE_TRANSIENT[role]), 0) +
+    apiReplicas * (2 * pool('API') + API_FIXED + pool('OPERATION') + TRANSIENT_PER_PROCESS) +
     realtimeWorkers * (pool('REALTIME') + REALTIME_FIXED + pool('OPERATION') + TRANSIENT_PER_PROCESS) +
     evaluatorWorkers * (pool('EVALUATOR') + pool('READ') + EVALUATOR_FIXED + pool('OPERATION') + TRANSIENT_PER_PROCESS);
 }

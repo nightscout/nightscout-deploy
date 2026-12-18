@@ -45,7 +45,8 @@ function prepare (args) {
   require('./edge').policy(); require('./edge').trustedPeers();
   const isolation = require('./clinical-isolation');
   const clinicalIsolation = isolation.selection(process.env, { budget: isolation.connectionBudget({ apiReplicas,
-    realtimeWorkers: selectedRealtime?.workers ?? 1, evaluatorWorkers: selectedEvaluator?.workers ?? 1 }) });
+    realtimeWorkers: selectedRealtime?.workers ?? 1, evaluatorWorkers: selectedEvaluator?.workers ?? 1,
+    ui: 1, socketEdge: selectedRealtime ? 1 : 0, tenantAdmin: 1, admin: 1, vcpool: process.env.NS_VCPOOL === '1' ? 1 : 0 }) });
   const source = require('./build').assertCleanSource(path.join(base, '../..'));
   const deployCommit = require('./build').overlay(path.join(base, '../..'))?.deployCommit || source;
   if (!/^[a-f0-9]{40}$/.test(source)) throw new Error('Source commit unavailable');

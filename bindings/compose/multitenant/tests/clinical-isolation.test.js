@@ -48,3 +48,30 @@ test('max_connections is sized from the declared role pools; api 29, realtime 20
   assert.equal(isolation.selection({NS_POSTGRES_MAX_CONNECTIONS: '200'}, {budget: 280}).maxConnections, 200);
   assert.throws(() => isolation.connectionBudget(shape, {NS_POOL_READ_MAX: 'x'}), /NS_POOL_READ_MAX/);
 });
+
+test('the budget counts every role that opens PostgreSQL connections, as the Kubernetes plan does: ui 4, socket-edge 2, tenant-admin 43, admin 18, vcpool 13', () => {
+  const none = {apiReplicas: 0, realtimeWorkers: 0, evaluatorWorkers: 0};
+  // ui: registry 2 + display-settings reader 2, no transient client; socket-edge: registry 2, no transient client.
+  assert.equal(isolation.connectionBudget({...none, ui: 1}, {}), 4);
+  assert.equal(isolation.connectionBudget({...none, socketEdge: 1}, {}), 2);
+  // tenant-admin 40, admin 15, vcpool 10, each plus 3 transient clients.
+  assert.equal(isolation.connectionBudget({...none, tenantAdmin: 1}, {}), 43);
+  assert.equal(isolation.connectionBudget({...none, admin: 1}, {}), 18);
+  assert.equal(isolation.connectionBudget({...none, vcpool: 1}, {}), 13);
+  // Pool environment variables do not move the fixed pools.
+  assert.equal(isolation.connectionBudget({...none, ui: 1, socketEdge: 1, tenantAdmin: 1, admin: 1}, {NS_POOL_API_MAX: '8', NS_POOL_OPERATION_MAX: '9'}), 4 + 2 + 43 + 18);
+  // The default Compose shape (one of each api, realtime and evaluator, plus ui, tenant-admin, admin): 72 + 65 = 137;
+  // max_connections = 3 + 40 + 137 = 180, where the api, realtime and evaluator terms alone gave the 140 floor.
+  const compose = {apiReplicas: 1, realtimeWorkers: 1, evaluatorWorkers: 1, ui: 1, tenantAdmin: 1, admin: 1};
+  assert.equal(isolation.connectionBudget(compose, {}), 29 + 20 + 23 + 4 + 43 + 18);
+  assert.equal(isolation.selection({}, {budget: isolation.connectionBudget(compose, {})}).maxConnections, 180);
+  // The 140 floor and the NS_POSTGRES_MAX_CONNECTIONS override still hold.
+  assert.equal(isolation.selection({}, {budget: 22}).maxConnections, 140);
+  assert.equal(isolation.selection({NS_POSTGRES_MAX_CONNECTIONS: '200'}, {budget: isolation.connectionBudget(compose, {})}).maxConnections, 200);
+});
+
+test('prepare.js passes every role it runs to the budget', () => {
+  const text = require('node:fs').readFileSync(require('node:path').join(__dirname, '../prepare.js'), 'utf8');
+  assert.match(text, /connectionBudget\(\{[^}]*ui: 1[^}]*tenantAdmin: 1[^}]*admin: 1/);
+  assert.match(text, /socketEdge: selectedRealtime \? 1 : 0/);
+});
