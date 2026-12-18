@@ -29,7 +29,7 @@ function compose(selected, composeFile) {
       '      - ${NS_DEMO_STATE}/ipc:/run/ns-ipc', '      - ${NS_DEMO_STATE}/tls/ca.crt:/run/ns-ca/ca.crt:ro');
   }
   lines.push('  socket-edge:', '    extends: {file: ' + JSON.stringify(composeFile) + ', service: ui}',
-    '    command: [node, -r, ./deploy/multitenant/load-env.js, deploy/multitenant/socket-edge.js]',
+    '    command: [nightscout, multitenant, socket-edge]',
     '    environment:', '      NS_REALTIME_STATIC_COUNT: "' + shape.count + '"', '      ' + staticOwnership().MAP + ': ' + JSON.stringify(JSON.stringify(shape.routes)),
     '    healthcheck:', '      test: [CMD, node, -e, "fetch(\'http://127.0.0.1:1343/healthz\').then(r=>{if(!r.ok)process.exitCode=1}).catch(()=>{process.exitCode=1})"]',
     '  nginx:', '    depends_on:', '      socket-edge: {condition: service_healthy}');

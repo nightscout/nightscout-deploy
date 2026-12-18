@@ -66,6 +66,9 @@ function reopen(previousFile, image) {
     const selected = JSON.parse(docker(['image','inspect','--format','{{json .}}','--',image]));
     const labels = selected.Config.Labels || {};
     if (labels['org.opencontainers.image.revision'] !== source || labels['org.nightscout.deploy.revision'] !== deploy) refuse('SEED_PATCH_IMAGE_CHANGED');
+    // The tooling image names the stock image it was built FROM (build.js); the serving roles run that one.
+    const app = labels['org.nightscout.app-image'];
+    if (!/^sha256:[a-f0-9]{64}$/.test(app || '')) refuse('SEED_PATCH_IMAGE_CHANGED');
     const complete = JSON.parse(fs.readFileSync(path.join(state, 'bootstrap/complete.json'), 'utf8'));
     const prior = complete.patch?.from || complete;
     if (!((prior.sourceCommit === env.NS_SOURCE_COMMIT && prior.deployCommit === env.NS_DEPLOY_COMMIT) ||
@@ -77,7 +80,7 @@ function reopen(previousFile, image) {
       const existing = prepared(targetFile);
       if (existing.NS_DEMO_STATE !== state || existing.NS_DEMO_PROJECT !== env.NS_DEMO_PROJECT) refuse('SEED_PATCH_TARGET_ALREADY_PREPARED');
     }
-    const next = { ...env, NS_SOURCE_COMMIT: source, NS_DEPLOY_COMMIT: deploy, NS_DEMO_IMAGE: selected.Id,
+    const next = { ...env, NS_SOURCE_COMMIT: source, NS_DEPLOY_COMMIT: deploy, NS_DEMO_IMAGE: selected.Id, NS_APP_IMAGE: app,
       NS_POSTGRES_IMAGE: infra.postgres.Image };
     portableOverlays(state, path.dirname(previousFile));
     const temporary = targetFile + '.patch-' + process.pid;

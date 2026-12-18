@@ -7,7 +7,7 @@ application image as the API. It imports no test fixture and starts no clinical
 server or credential verifier. Registry mode opens only a dedicated metadata resolver
 pool; it has no clinical, settings or secret read capability.
 
-Run `node deploy/multitenant/ui.js` with:
+Run core's `nightscout multitenant ui` (the stock image; the process lives in core `lib/server/serve/ui.js`) with:
 
 - `UI_PUBLIC_CONFIG=/run/ns-config/config.json`: a read-only **public-only** file.
 - `UI_HOSTNAME=0.0.0.0`, `UI_PORT=1340`: container-private TCP listener.
@@ -34,10 +34,10 @@ Registry deployments use this exact version-2 shape instead of an alias list:
 {"version":2,"registry":{"connectionEnv":"NS_UI_REGISTRY_PG","maxTenants":10000,"refreshMs":2000,"maxInflight":32},"theme":"default"}
 ```
 
-`connectionEnv` names an environment value; no connection string, provider/module
-path or static roster belongs in this public configuration. Load the UI's own
-private environment with `node -r ./deploy/multitenant/load-env.js
-./deploy/multitenant/ui.js`. The UI connects as `ns_ui`, a NOSUPERUSER NOBYPASSRLS login and member of
+`connectionEnv` names a secret value; no connection string, provider/module
+path or static roster belongs in this public configuration. Core reads it as every role reads a secret: the
+variable, `<NAME>_FILE`, or the file `<NS_SECRETS_DIR>/<name lower>` (default `/run/ns-config`); the bindings render
+the file `ns_ui_registry_pg` beside `config.json`. The UI connects as `ns_ui`, a NOSUPERUSER NOBYPASSRLS login and member of
 `nightscout_ui`, whose grants (core `migrations/postgres/0008_grants.sql`) are the
 registry lookup and revision functions. Startup refuses a SUPERUSER or BYPASSRLS login.
 

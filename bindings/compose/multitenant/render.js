@@ -78,7 +78,10 @@ function render ({ output, credentials, postgres, useAgent, sourceCommit }) {
     }
   }
   json(path.join(output, 'ui', 'config.json'), { version: 2, registry: { connectionEnv: 'NS_UI_REGISTRY_PG', refreshMs: 2000 }, theme: 'default' });
-  json(path.join(output, 'ui', 'env.json'), { NS_UI_REGISTRY_PG: roleURLs.ui });
+  // The registry login as a secret file (core reads <NS_SECRETS_DIR>/ns_ui_registry_pg); no preloader. A project
+  // rendered earlier carried it in ui/env.json.
+  token(path.join(output, 'ui', 'ns_ui_registry_pg'), roleURLs.ui);
+  fs.rmSync(path.join(output, 'ui', 'env.json'), { force: true });
   const apiOrigin = apis.length > 1 ? 'http://api-internal:1337' : 'http://api:1337';
   json(path.join(output, 'primer', 'config.json'), { version: 1, adminOrigin: 'http://admin:1342', apiOrigin, ownerConsumer: 'compose-owner' }, false);
   json(path.join(output, 'ops', 'config.json'), { version: 3, drainTimeoutMs: 10000,

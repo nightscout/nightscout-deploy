@@ -3,7 +3,7 @@
 // The legacy move controller's deployment identity (core lib/legacy-move, deployment-settings.js
 // `migration`). The admin role reads one connection, NS_MIGRATION_PG, and with it runs the move
 // record, the maintenance windows, the connector-side evaluator work and the cohort history load
-// (`nightscout load`, load-as-migration.js). Seeded with every project: one password under
+// (`nightscout load`, core lib/legacy-move loaderOf). Seeded with every project: one password under
 // <credentials>/migration/migration and one login (config.js LOGINS), a member of nightscout_migration;
 // provisioning creates it (bootstrap.js ensureDatabase). Restore authority is per deployment and operator
 // role (core C6(5)).

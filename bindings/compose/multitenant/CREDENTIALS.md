@@ -60,7 +60,7 @@ place, `config.js` `LOGINS`; group role `nightscout_<kind>` for login kind `<kin
 | `ns_ui` | `nightscout_ui` | UI | Registry reads for the tenant aliases it presents |
 | `ns_operator` | `nightscout_operator` | ops only | Lifecycle capture, logical restore and restore control; `pg_read_all_stats` |
 | `ns_vcpool` | `nightscout_vcpool` | vcpool only | The virtual-cohort pool |
-| `ns_migration` | `nightscout_migration` | load-as-migration only | Legacy-move loads into a tenant's load window |
+| `ns_migration` | `nightscout_migration` | core's `nightscout load` (admin's child) only | Legacy-move loads into a tenant's load window |
 | `ns_seal_operator` | `nightscout_seal_operator` | devicestatus-seal only | Device-status reads and a tenant's lifecycle window (generation fence); folds sealed days |
 | `ns_seal_owner` | `nightscout_seal_owner` | devicestatus-seal only | `BYPASSRLS` group role that may `SET ROLE nightscout_devicestatus_owner`; core's seal job does so for the day-partition DDL |
 

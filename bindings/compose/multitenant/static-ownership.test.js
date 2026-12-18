@@ -12,7 +12,7 @@ const vm = require('node:vm');
 const { test } = require('node:test');
 const staticOwnership = require('./static-ownership');
 const { bucket, RULE } = require('../../lib/pool-membership/slice');
-const { create } = require('./socket-edge');
+// The socket-edge process and its reader tests moved to core (tests/serve-socket-edge.test.js); the Compose planner stays.
 
 const tenant = index => '11111111-1111-4111-8111-' + String(index).padStart(12, '0');
 
@@ -122,110 +122,5 @@ test('Compose expansion renders stable K1/K2 owners and N1/N2 upstreams and refu
     }
   } finally {
     fs.rmSync(workspace, {recursive:true, force:true});
-  }
-});
-
-test('socket edge refuses mixed transport profiles and count disagreement before opening the registry', async () => {
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-static-edge-'));
-  try {
-    const file = path.join(workspace, 'ui.json');
-    fs.writeFileSync(file, '{}');
-    const source = {UI_PUBLIC_CONFIG:file, NS_REALTIME_STATIC_COUNT:'2',
-      [staticOwnership.MAP]:JSON.stringify(staticOwnership.plan(2,1).routes)};
-    const { main } = require('./socket-edge');
-    await assert.rejects(main({...source, MULTITENANT_REALTIME_ROUTES:'/unused.json'}), /REALTIME_ROUTE_PROFILE_CONFLICT/);
-    await assert.rejects(main({...source, NS_REALTIME_STATIC_COUNT:'1'}), /STATIC_REALTIME_ROUTE_MAP/);
-  } finally {
-    fs.rmSync(workspace, {recursive:true, force:true});
-  }
-});
-
-async function listen(server) {
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  return 'http://127.0.0.1:' + server.address().port + '/';
-}
-function probe(origin, host) {
-  return new Promise((resolve, reject) => {
-    const request = http.get(new URL('/socket.io/?EIO=4&transport=polling', origin), {
-      headers: {host}, agent: false, timeout: 3000
-    }, response => { response.resume(); resolve(response.statusCode); });
-    request.on('timeout', () => request.destroy());
-    request.on('error', reject);
-  });
-}
-
-test('real Socket.IO polling and upgrade retain the owning slice across registry additions and a dead peer', {timeout: 18000}, async () => {
-  const { Server } = require('socket.io'), { io } = require('socket.io-client');
-  const roster = [0,1].map(ordinal => {
-    const server = http.createServer();
-    const sockets = new Server(server, {serveClient:false});
-    const seen = {polling:0,websocket:0};
-    server.on('request', req => { if (req.url.includes('transport=polling')) seen.polling++; });
-    server.on('upgrade', req => { if (req.url.includes('transport=websocket')) seen.websocket++; });
-    sockets.on('connection', socket => socket.on('owner', reply => reply(ordinal)));
-    return {server,sockets,seen, closed:false};
-  });
-  const refs = Array.from({length: 40}, (_, index) => tenant(index));
-  const initial = [refs.find(id => bucket(id,2) === 0), refs.find(id => bucket(id,2) === 1)];
-  const next = refs.find(id => id !== initial[1] && bucket(id,2) === 1);
-  assert(next);
-  const hosts = new Map([['one.example.test',initial[0]],['two.example.test',initial[1]]]);
-  let revision = 1;
-  const reader = require('./ui-registry').create({
-    settings:{maxTenants:4,refreshMs:250,maxInflight:8,theme:'default'},
-    store:{revision:async()=>String(revision),
-      entry:async()=>{ throw new Error('The routing fixture only admits host lookup'); },
-      lookup:async (host, kind) => kind === 'alias' && hosts.has(host) ? {tenant:hosts.get(host),state:'active'} : null},
-    resolverFactory:require('../../lib/tenant-registry/resolver').createRegistryResolver
-  });
-  let edge, origin;
-  const plan = staticOwnership.plan(2, 2);
-  const agent = new http.Agent({lookup:(host, options, done) => options?.all
-    ? done(null,[{address:'127.0.0.1',family:4}]) : done(null,'127.0.0.1',4)});
-  const clients = [];
-  async function connect(host, ordinal) {
-    const client = io('http://' + host + ':' + new URL(origin).port, {
-      transports:['polling','websocket'], agent, timeout:3500, reconnection:false, autoConnect:false
-    });
-    clients.push(client);
-    const connected = new Promise((resolve,reject) => { client.once('connect',resolve); client.once('connect_error',reject); });
-    client.connect();
-    const upgraded = once(client.io.engine,'upgrade',{signal:AbortSignal.timeout(4500)});
-    await Promise.all([connected,upgraded]);
-    assert.equal(client.io.engine.transport.name,'websocket');
-    assert.equal(await client.timeout(2000).emitWithAck('owner'),ordinal);
-  }
-  async function closeBackend(row) {
-    if (row.closed) return;
-    row.closed = true;
-    await new Promise(resolve => row.sockets.close(resolve));
-  }
-  try {
-    await reader.start();
-    const upstreams = await Promise.all(roster.map(row => listen(row.server)));
-    edge = create({resolver:reader, placement:staticOwnership.compile({...plan.routes,upstreams},plan.count)});
-    origin = await listen(edge.server);
-    await connect('one.example.test',0);
-    await connect('two.example.test',1);
-    for (const row of roster) assert(row.seen.polling > 0 && row.seen.websocket > 0, 'BOTH_TRANSPORTS_HIT_OWNING_BACKEND');
-    assert.equal(await probe(origin,'new.example.test'),421);
-    hosts.set('new.example.test',next); revision++;
-    await reader.poll();
-    await connect('new.example.test',1);
-    hosts.delete('new.example.test'); revision++;
-    await reader.poll();
-    assert.equal(await probe(origin,'new.example.test'),421);
-    const before = roster[1].seen.polling;
-    await closeBackend(roster[0]);
-    assert.equal(await probe(origin,'one.example.test'),503);
-    assert.equal(roster[1].seen.polling,before,'UNAVAILABLE_OWNER_MUST_NOT_FALL_THROUGH');
-    await connect('two.example.test',1);
-  } finally {
-    for (const client of clients) client.disconnect();
-    agent.destroy();
-    if (edge) await edge.close();
-    else await reader.close();
-    await Promise.all(roster.map(closeBackend));
   }
 });

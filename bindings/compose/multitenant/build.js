@@ -8,7 +8,10 @@ const path = require('node:path');
 const os = require('node:os');
 const {execFileSync} = require('node:child_process');
 const ROOT = path.resolve(__dirname, '../..');
-const INPUTS = ['package.json', 'package-lock.json', '.babelrc', '.browserslistrc', '.dockerignore', 'bundle', 'webpack', 'bin', 'lib', 'static', 'views', 'translations', 'migrations', 'scripts/diagnose-data.js', 'scripts/seal-devicestatus.js', 'deploy/multitenant', 'server.js'];
+// Two images from one source identity: the stock application image (core's own Dockerfile; every serving role) and the
+// deployment tooling image built FROM it (deploy/multitenant/Dockerfile; this tree's own steps).
+const INPUTS = ['Dockerfile', 'package.json', 'package-lock.json', '.babelrc', '.browserslistrc', '.dockerignore', 'bundle', 'webpack', 'bin', 'lib', 'static', 'views', 'translations', 'migrations', 'scripts/diagnose-data.js', 'scripts/treatment-history.js', 'scripts/seal-devicestatus.js', 'deploy/multitenant', 'server.js'];
+const TAG = /^[a-z0-9][a-z0-9._/-]*:[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$/;
 // Overlay mode: tools/compose-overlay.sh (nightscout-deploy) replaces core's reduced
 // deploy/multitenant with nightscout-deploy's Compose tree at a recorded commit and writes this
 // marker. Core's own copy of the path then differs from HEAD by design, so the source identity is
@@ -52,18 +55,21 @@ function assertCleanSource (root, expected) {
 function configuration () {
   const source = assertCleanSource(ROOT);
   const config = JSON.parse(execFileSync('docker', ['compose', '--project-name', require('./project').read(__dirname), '--env-file', '.env', '-f', 'compose.yaml', 'config', '--format', 'json'], {cwd: __dirname, encoding: 'utf8'}));
-  if (config.services.api.build.args.NS_SOURCE_COMMIT !== source) throw new Error('PREPARED_SOURCE_COMMIT_CHANGED');
+  if (config.services.bootstrap.build.args.NS_SOURCE_COMMIT !== source) throw new Error('PREPARED_SOURCE_COMMIT_CHANGED');
   return {source, config, marker: overlay(ROOT)};
 }
+const labelsOf = image => JSON.parse(execFileSync('docker', ['image', 'inspect', '--format', '{{json .Config.Labels}}', image], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}));
 function checkImage () {
   const {source, config, marker} = configuration();
-  const labels = JSON.parse(execFileSync('docker', ['image', 'inspect', '--format', '{{json .Config.Labels}}', config.services.api.image], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}));
-  if (labels?.['org.opencontainers.image.revision'] !== source) throw new Error('BUILT_SOURCE_COMMIT_CHANGED');
-  if (marker && labels?.['org.nightscout.deploy.revision'] !== marker.deployCommit) throw new Error('BUILT_DEPLOY_COMMIT_CHANGED');
+  for (const image of [config.services.api.image, config.services.bootstrap.image]) {
+    if (labelsOf(image)?.['org.opencontainers.image.revision'] !== source) throw new Error('BUILT_SOURCE_COMMIT_CHANGED');
+  }
+  if (marker && labelsOf(config.services.bootstrap.image)?.['org.nightscout.deploy.revision'] !== marker.deployCommit) throw new Error('BUILT_DEPLOY_COMMIT_CHANGED');
 }
-function build (tag) {
-  if (tag && !/^[a-z0-9][a-z0-9._/-]*:[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$/.test(tag)) throw new Error('BUILD_LOCAL_TAG_REQUIRED');
+function build (tag, appTag) {
+  if (tag && !(TAG.test(tag) && TAG.test(appTag || ''))) throw new Error('BUILD_LOCAL_TAG_REQUIRED');
   const { source, config, marker } = tag ? { source: assertCleanSource(ROOT), marker: overlay(ROOT) } : configuration();
+  const app = appTag || config.services.api.image, tooling = tag || config.services.bootstrap.image;
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-compose-build-'));
   try {
     const context = path.join(temporary, 'context'); fs.mkdirSync(context);
@@ -78,15 +84,19 @@ function build (tag) {
       extractDeployTree(marker, deployDirectory);
       labels.push('--label', 'org.nightscout.deploy.revision=' + marker.deployCommit);
     }
-    execFileSync('docker', ['build', '--pull=false', '--build-arg', 'NS_SOURCE_COMMIT=' + source, '--build-arg', 'NS_DEPLOY_COMMIT=' + (marker?.deployCommit || source),
-      ...labels, '-t', tag || config.services.api.image,
+    // The stock image: core's Dockerfile, unchanged, labelled with the core commit only.
+    execFileSync('docker', ['build', '--pull=false', '--label', 'org.opencontainers.image.revision=' + source, '-t', app, '-f', 'Dockerfile', '.'],
+      {cwd: context, stdio: 'inherit', timeout: 1200000});
+    const appId = execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', app], {encoding: 'utf8'}).trim();
+    execFileSync('docker', ['build', '--pull=false', '--build-arg', 'NS_APP_IMAGE=' + app, '--build-arg', 'NS_SOURCE_COMMIT=' + source, '--build-arg', 'NS_DEPLOY_COMMIT=' + (marker?.deployCommit || source),
+      ...labels, '--label', 'org.nightscout.app-image=' + appId, '-t', tooling,
       '-f', 'deploy/multitenant/Dockerfile', '.'], {cwd: context, stdio: 'inherit', timeout: 1200000});
   } finally { fs.rmSync(temporary, {recursive: true, force: true}); }
 }
 if (require.main === module) {
   try {
     if (process.argv.length === 3 && process.argv[2] === '--check-image') checkImage();
-    else if (process.argv.length === 4 && process.argv[2] === '--image') build(process.argv[3]);
+    else if (process.argv.length === 6 && process.argv[2] === '--image' && process.argv[4] === '--app-image') build(process.argv[3], process.argv[5]);
     else if (process.argv.length === 2) build();
     else throw new Error('COMPOSE_BUILD_USAGE');
   } catch (error) {

@@ -1,13 +1,12 @@
 name: nightscout-multitenant-demo
 
+# Serving roles run the stock core image (core's own Dockerfile) with core's command,
+# `nightscout multitenant <role>`. build.js builds it, then the tooling image FROM it.
 x-app: &app
-  image: ${NS_DEMO_IMAGE:-nightscout-multitenant-demo:local}
+  image: ${NS_APP_IMAGE:-nightscout-multitenant-app:local}
   build:
     context: ../..
-    dockerfile: deploy/multitenant/Dockerfile
-    args:
-      NS_SOURCE_COMMIT: ${NS_SOURCE_COMMIT:?Run prepare.js first}
-      NS_DEPLOY_COMMIT: ${NS_DEPLOY_COMMIT:-}
+    dockerfile: Dockerfile
   init: true
   # One-shot steps (bootstrap, primer, demo) never restart. Serving roles set
   # restart: ${NS_COMPOSE_RESTART:-on-failure} (decision compose-restart-on-failure);
@@ -25,6 +24,19 @@ x-app: &app
   cap_drop: [ALL]
   read_only: true
   tmpfs: [/tmp:mode=1777]
+
+# The deployment's own steps (render and bootstrap, the primer, the seal loop, demo) run this tree's code from the
+# tooling image: the stock image plus deploy/multitenant (deploy/multitenant/Dockerfile).
+x-tooling: &tooling
+  <<: *app
+  image: ${NS_DEMO_IMAGE:-nightscout-multitenant-demo:local}
+  build:
+    context: ../..
+    dockerfile: deploy/multitenant/Dockerfile
+    args:
+      NS_APP_IMAGE: ${NS_APP_IMAGE:-nightscout-multitenant-app:local}
+      NS_SOURCE_COMMIT: ${NS_SOURCE_COMMIT:?Run prepare.js first}
+      NS_DEPLOY_COMMIT: ${NS_DEPLOY_COMMIT:-}
 
 x-serving-env: &serving-env
   <<: *app-env
@@ -94,7 +106,7 @@ services:
   # Vault tokens from the same credentials. Every role waits for it to complete; a repeat `up` renders
   # again and finds the database already provisioned.
   bootstrap:
-    <<: *app
+    <<: *tooling
     user: "1000:1000"
     command: [sh, -c, "node deploy/multitenant/render.js && exec node deploy/multitenant/bootstrap.js"]
     depends_on:
@@ -138,17 +150,16 @@ services:
       NS_SIGNING_SECRET_FILE: /run/ns-config/signing-secret
       ADMIN_INSECURE_BIND_ACKNOWLEDGED: "true"
       # The legacy move controller (core lib/legacy-move) is on when bootstrap seeded its login
-      # (ns_migration_pg in this role's document). The loader and the legacy adapter are the
-      # operator's commands (NS_MIGRATION_LOADER, NS_MIGRATION_LEGACY_COMMAND); unset, core answers
-      # MIGRATION_TOOL_UNCONFIGURED. The comparator is core's own. The cohort history load writes as the
-      # migration login (core C6(3)): the operator sets NS_MIGRATION_LOADER="node deploy/multitenant/load-as-migration.js",
-      # which takes its target from this role's ns_migration_pg; each cohort tenant's root secret is
+      # (ns_migration_pg in this role's document). The legacy adapter is the operator's command
+      # (NS_MIGRATION_LEGACY_COMMAND); unset, core answers MIGRATION_TOOL_UNCONFIGURED. The comparator is core's own.
+      # The cohort history load writes as the migration login (core C6(3)): NS_MIGRATION_LOADER unset runs core's
+      # `nightscout load` with its target from this role's ns_migration_pg; each cohort tenant's root secret is
       # ${NS_DEMO_STATE}/admin/migration/<id> and its legacy environment admin/migration-settings/<id>.json.
       NS_MIGRATION_MULTITENANT_URL: ${NS_MIGRATION_MULTITENANT_URL:-http://api:1337}
       NS_MIGRATION_COMPARATOR: ${NS_MIGRATION_COMPARATOR:-node bin/nightscout.js compare}
       NS_MIGRATION_LOADER: ${NS_MIGRATION_LOADER:-}
       NS_MIGRATION_LEGACY_COMMAND: ${NS_MIGRATION_LEGACY_COMMAND:-}
-    command: [node, deploy/multitenant/entrypoint.js, admin]
+    command: [nightscout, multitenant, admin]
     restart: ${NS_COMPOSE_RESTART:-on-failure}
     depends_on:
       bootstrap: {condition: service_completed_successfully}
@@ -168,7 +179,7 @@ services:
   # else). A failed run, or a missing partition for tomorrow, is a nonzero exit in its log line and never changes
   # serving readiness. Unseeded (a fixture from before the seal logins), it logs that and exits 0.
   devicestatus-seal:
-    <<: *app
+    <<: *tooling
     command: [node, deploy/multitenant/seal-loop.js]
     restart: ${NS_COMPOSE_RESTART:-on-failure}
     depends_on:
@@ -179,7 +190,7 @@ services:
       - ${NS_DEMO_STATE}/tls/ca.crt:/run/ns-ca/ca.crt:ro
 
   primer:
-    <<: *app
+    <<: *tooling
     profiles: [ops]
     command: [node, deploy/multitenant/prime.js, provision]
     depends_on:
@@ -214,7 +225,7 @@ services:
       # The single-site cap on each OpenAPS prediction curve an API v1 devicestatus stores, one value
       # for every tenant (core lib/server/env.js rules: empty or invalid 288, 0 no cap).
       PREDICTIONS_MAX_SIZE: ${PREDICTIONS_MAX_SIZE:-}
-    command: [node, deploy/multitenant/entrypoint.js, api]
+    command: [nightscout, multitenant, api]
     restart: ${NS_COMPOSE_RESTART:-on-failure}
     depends_on:
       bootstrap: {condition: service_completed_successfully}
@@ -241,7 +252,7 @@ services:
       NS_SERVE_INTERNAL_SOCKET: /run/ns-ipc/realtime.sock
       REALTIME_HOSTNAME: 0.0.0.0
       REALTIME_PORT: "1339"
-    command: [node, deploy/multitenant/entrypoint.js, realtime]
+    command: [nightscout, multitenant, realtime]
     restart: ${NS_COMPOSE_RESTART:-on-failure}
     depends_on:
       bootstrap: {condition: service_completed_successfully}
@@ -265,7 +276,7 @@ services:
     environment:
       <<: *serving-env
       NS_SERVE_INTERNAL_SOCKET: /run/ns-ipc/evaluator.sock
-    command: [node, deploy/multitenant/entrypoint.js, evaluator]
+    command: [nightscout, multitenant, evaluator]
     restart: ${NS_COMPOSE_RESTART:-on-failure}
     depends_on:
       bootstrap: {condition: service_completed_successfully}
@@ -297,7 +308,7 @@ services:
       NS_VCPOOL_API_URL: ${NS_VCPOOL_API_URL:-http://api:1337}
       NS_VCPOOL_ALLOW_HOSTS: ${NS_VCPOOL_ALLOW_HOSTS:-}
       NS_VCPOOL_ALLOW_INSECURE_HTTP: ${NS_VCPOOL_ALLOW_INSECURE_HTTP:-false}
-    command: [node, deploy/multitenant/entrypoint.js, vcpool]
+    command: [nightscout, multitenant, vcpool]
     restart: ${NS_COMPOSE_RESTART:-on-failure}
     depends_on:
       bootstrap: {condition: service_completed_successfully}
@@ -325,7 +336,7 @@ services:
       # Deployment signing secret (decision deployment-signing-secret), rendered into the role's
       # private document directory; tenant token-signing keys are derived from it in process.
       NS_SIGNING_SECRET_FILE: /run/ns-config/signing-secret
-    command: [node, deploy/multitenant/entrypoint.js, tenant-admin]
+    command: [nightscout, multitenant, tenant-admin]
     restart: ${NS_COMPOSE_RESTART:-on-failure}
     depends_on:
       bootstrap: {condition: service_completed_successfully}
@@ -343,7 +354,8 @@ services:
 
   ui:
     <<: *app
-    command: [node, -r, ./deploy/multitenant/load-env.js, deploy/multitenant/ui.js]
+    # The registry login is the secret file ns_ui_registry_pg in the role's document directory.
+    command: [nightscout, multitenant, ui]
     restart: ${NS_COMPOSE_RESTART:-on-failure}
     depends_on:
       bootstrap: {condition: service_completed_successfully}
@@ -375,7 +387,7 @@ services:
     networks: [backend, edge]
 
   demo:
-    <<: *app
+    <<: *tooling
     profiles: [ops]
     command: [node, -r, ./deploy/multitenant/load-env.js, deploy/multitenant/demo.js]
     environment:
