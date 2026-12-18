@@ -52,17 +52,25 @@
 //   evaluator:    data NS_POOL_EVALUATOR_MAX (evaluator-preview.js:155) + read NS_POOL_READ_MAX
 //                 + registry 2 (evaluator-preview.js:120, demand mode) + outbox 2 + suppression 2
 //                 (deployment-settings.js:193-194) + operation
+//   ui:           registry 2 (serve/ui-registry.js:66) + tenant settings reader 2 (serve/ui-registry.js:81,
+//                 pool max 2 honoured at tenant-settings/effective-postgres.js:37); one Pod; read at core a3a130d11
+//                 (official/claude/cut-pr-mt-20261217), BF-262; fixed literals
+//   socket-edge:  registry 2 only (serve/ui-registry.js:66; socket-edge.js:183 opens it without `display`); one Pod
+//                 per replica (socketEdge.replicas, else min(realtime K, 16), none when realtime K is 1)
 //   tenant-admin: 40 with every owner option (owner-preview.js), operation pool included; fixed literals
 //   admin:        15 (ownership 4, registry 1, sessions 4, provisioning 4, connector sources 2); fixed
 //   vcpool:       10 when enabled (secrets 4 secrets/postgres.js:44, activity 2 tenant-activity/postgres.js:61,
 //                 registry view 2 tenant-connector/registry-view.js:18, definitions 2 postgres-sources.js:59); fixed
 //   transient:    single Clients for health and readiness, about 3 at once per serving Pod (role-health.js:43,
-//                 role-readiness.js:37)
+//                 role-readiness.js:37); not ui or socket-edge, whose /healthz answers without a database client
+//                 (ui.js:54)
 {
   defaults:: {
     pools: { api: 4, realtime: 4, evaluator: 8, operation: 8, read: 2 },
     // Fixed per-process pools (source literals at core 80972e7ae).
-    fixed: { api: 10, realtime: 5, evaluator: 6, 'tenant-admin': 40, admin: 15 },
+    fixed: { api: 10, realtime: 5, evaluator: 6, 'tenant-admin': 40, admin: 15, ui: 4, 'socket-edge': 2 },
+    // Roles whose Pods hold no transient health or readiness client.
+    noTransient: ['ui', 'socket-edge'],
     transientPerPod: 3,
     superuserReserved: 3,
     clinicalReserved: 40,
@@ -162,15 +170,20 @@
       evaluator: p.evaluator + p.read + d.fixed.evaluator + p.operation,
       'tenant-admin': d.fixed['tenant-admin'],
       admin: d.fixed.admin,
+      ui: d.fixed.ui,
+      'socket-edge': d.fixed['socket-edge'],
     } + (if vc.enabled(c) then { vcpool: vc.fixedPool } else {});
     // vcpool (vcpool.libsonnet): one Pod when enabled, fixed pools only; absent when off.
     // api rolls with the default 25% surge (api-rolling-update): its surge Pods hold their pools
     // beside the old ones while a rollout runs, so they are in the budget.
-    local podsAt(evaluatorK, realtimeK) = { api: api + std.ceil(api / 4), realtime: realtimeK, evaluator: evaluatorK, 'tenant-admin': 1, admin: 1 } + (if vc.enabled(c) then { vcpool: vc.pods(c) } else {});
+    // socket-edge (components.libsonnet socketEdge): present when realtime K > 1; its replicas are the authored count, else min(K, 16).
+    local socketEdgeReplicas = std.get(std.get(c, 'socketEdge', {}), 'replicas', null);
+    local socketEdgeAt(realtimeK) = if realtimeK > 1 then (if socketEdgeReplicas == null then std.min(realtimeK, 16) else socketEdgeReplicas) else 0;
+    local podsAt(evaluatorK, realtimeK) = { api: api + std.ceil(api / 4), realtime: realtimeK, evaluator: evaluatorK, 'tenant-admin': 1, admin: 1, ui: 1, 'socket-edge': socketEdgeAt(realtimeK) } + (if vc.enabled(c) then { vcpool: vc.pods(c) } else {});
     // Steady budget at a given K pair: pool ceilings of every Pod, transient clients, superuser and clinical slots.
     local budgetAt(pods) =
       local pools = std.foldl(function(s, r) s + pods[r] * perPod[r], std.objectFields(pods), 0);
-      local podCount = std.foldl(function(s, r) s + pods[r], std.objectFields(pods), 0);
+      local podCount = std.foldl(function(s, r) s + (if std.member(d.noTransient, r) then 0 else pods[r]), std.objectFields(pods), 0);
       { pools: pools, transient: d.transientPerPod * podCount, budget: pools + d.transientPerPod * podCount + d.superuserReserved + d.clinicalReserved };
     local pods = podsAt(ke, kr);
     local steady = budgetAt(pods);
