@@ -28,7 +28,8 @@ test('seeded credentials are private hex values, one per role and token, and ref
 test('mounts the settings login only in tenant-admin, and core\'s owner reader accepts it',t=>{
   const {output,env}=fixture(t);
   render.render(render.input(env));
-  const ownerConfig=require('../../../lib/server/serve/owner-preview-config').load({NS_SECRETS_DIR:path.join(output,'tenant-admin'),NS_VAULT_ADDR:'https://vault.example.test:8200'});
+  // tenant-admin resolves tenants from requests, so core needs its peer list (compose.yaml passes NS_TRUST_PROXY).
+  const ownerConfig=require('../../../lib/server/serve/owner-preview-config').load({NS_SECRETS_DIR:path.join(output,'tenant-admin'),NS_VAULT_ADDR:'https://vault.example.test:8200',TRUST_PROXY:'10.0.0.0/8'});
   assert.equal(new URL(ownerConfig.ownerSettings.connectionString).username,plan.LOGINS.tenant_admin);
   for(const role of Object.keys(render.connections).filter(name=>name!=='tenant-admin')){
     assert.equal(fs.existsSync(path.join(output,role,'ns_owner_settings_pg')),false);

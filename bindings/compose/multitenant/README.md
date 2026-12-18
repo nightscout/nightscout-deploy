@@ -325,8 +325,9 @@ budgets; the capacity campaign must measure the resulting envelope.
 
 ## Roles' peer list (TRUST_PROXY)
 
-Every multitenant role refuses to start without `TRUST_PROXY` (decision `deployment-ingress-peer-list-trust`), and the
-ui and socket edge read it for the same predicate. `prepare.js` writes `NS_TRUST_PROXY` to `.env` and `compose.yaml`
+Every role that takes requests and picks the tenant from them (api, realtime, tenant-admin, the ui and the socket edge)
+refuses to start without `TRUST_PROXY` (decision `deployment-ingress-peer-list-trust`); the evaluator, admin, vcpool
+and migration roles take no tenant requests and do not read it. `prepare.js` writes `NS_TRUST_PROXY` to `.env` and `compose.yaml`
 passes it as `TRUST_PROXY` to the serving roles and the ui: the pinned `--backend-subnet` (where nginx and the socket
 edge connect from); with no pinned subnet the private ranges, which is every container of the internal backend network;
 or the comma list of addresses and CIDRs (or `false`) you set in `NS_TRUST_PROXY` when preparing. It is a separate set
