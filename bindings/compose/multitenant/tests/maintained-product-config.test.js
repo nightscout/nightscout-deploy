@@ -11,9 +11,10 @@ test('generated maintained role files pass actual product parsers without constr
   const configure=require('../../../lib/cli/commands/multitenant').configure;
   for(const role of [...plan.serviceRoles,'admin']){
     // compose.yaml sets NS_SIGNING_SECRET_FILE for the roles that issue tokens (decision deployment-signing-secret).
+    // compose.yaml passes NS_TRUST_PROXY as TRUST_PROXY to every role (decision deployment-ingress-peer-list-trust).
     const secret=path.join(state,role,'signing-secret');
     if(['api','admin','tenant-admin'].includes(role))assert(fs.existsSync(secret),role+' has a rendered signing secret');
-    const settings=configure([role],{NS_SECRETS_DIR:path.join(state,role),NS_VAULT_ADDR:'https://vault:8200',NS_INPUT_TRANSPORT:'writer-driven',...(fs.existsSync(secret)?{NS_SIGNING_SECRET_FILE:secret}:{})});
+    const settings=configure([role],{NS_SECRETS_DIR:path.join(state,role),NS_VAULT_ADDR:'https://vault:8200',NS_INPUT_TRANSPORT:'writer-driven',TRUST_PROXY:'10.0.0.0/8',...(fs.existsSync(secret)?{NS_SIGNING_SECRET_FILE:secret}:{})});
     if(role!=='admin')assert.equal(settings.operationConfig.poolOptions.user,plan.LOGINS[role.replace('-','_')],role);
   }
   assert.equal(constructed,0);

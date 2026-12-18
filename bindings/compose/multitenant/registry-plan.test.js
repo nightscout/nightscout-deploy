@@ -6,7 +6,9 @@ const assert = require('node:assert/strict');
 const plan = require('./config');
 function generated() {
   const settings=require('../../lib/server/serve/deployment-settings');
-  const env={NS_VAULT_ADDR:'https://vault:8200',NS_PROVISIONER_PG:'synthetic'};
+  // Roles that resolve tenants from requests need the edge peer list (decision deployment-ingress-peer-list-trust);
+  // compose.yaml passes NS_TRUST_PROXY as TRUST_PROXY.
+  const env={NS_VAULT_ADDR:'https://vault:8200',NS_PROVISIONER_PG:'synthetic',TRUST_PROXY:'10.0.0.0/8'};
   const configs=Object.fromEntries(plan.serviceRoles.map(role=>[role,settings.configuration(role,env)]));
   return {configs,admin:settings.configuration('admin',env)};
 }
