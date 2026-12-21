@@ -46,10 +46,11 @@ test('actual shipping edge preserves registered Host polling/WebSocket/API3 and 
   async function jwt(tenant){const result=await request(tenant,'/api/v2/authorization/request/'+encodeURIComponent(tenant.dataToken));assert.equal(result.status,200,'exchange '+String(result.body.error||result.body.message||'').replace(/[^A-Za-z0-9_: -]/g,'').slice(0,120));assert.equal(typeof result.body.token,'string');return result.body.token;}
   try {
     trace.marker('precondition-host-start');
-    // The lab primer loads no data (decision one-call-usable-provisioning), so this instrument seeds the two readings its oracle names.
-    for(const [tenant,value] of [[a,123],[b,177]]){const seeded=await request(tenant,'/api/v1/entries.json',{method:'POST',token:await jwt(tenant),body:[{type:'sgv',sgv:value,date:Date.now()-60000,device:'shipping-seed'}]});assert.equal(seeded.status,200);}
     const readiness=await require('./fixtures/api-readiness-host.cjs').prepare({core,state,project,tenants:credentials});
     fs.writeFileSync(path.join(state,'artifacts/api-readiness.json'),JSON.stringify(readiness),{mode:0o600});trace.marker('exact-api-tenant-readiness-complete',{tuples:readiness.matrix.length});
+    // The lab primer loads no data (decision one-call-usable-provisioning), so this instrument seeds the two readings its oracle names,
+    // after exact-tuple readiness: no HTTP reaches the API before the readiness barrier passes.
+    for(const [tenant,value] of [[a,123],[b,177]]){const seeded=await request(tenant,'/api/v1/entries.json',{method:'POST',token:await jwt(tenant),body:[{type:'sgv',sgv:value,date:Date.now()-60000,device:'shipping-seed'}]});assert.equal(seeded.status,200);}
     const mainA=client(a,'/','polling'),mainB=client(b,'/','websocket'),storage=client(a,'/storage','websocket'),alarms=client(a,'/alarm','polling');
     await until(()=>mainA.frames.length&&mainB.frames.length&&storage.acks.some(row=>row.success)&&alarms.acks.some(row=>row.success),'stock client admission');
     assert.equal(mainA.socket.io.engine.transport.name,'polling');assert.equal(mainB.socket.io.engine.transport.name,'websocket');

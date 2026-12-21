@@ -83,7 +83,7 @@ test('Compose expansion renders stable K1/K2 owners and N1/N2 upstreams and refu
       const config = JSON.parse(execFileSync('docker', ['compose', '--project-name', 'ns-static-shape-test',
         '--profile', staticOwnership.PROFILE, '--profile', 'ops', '-f', base, '-f', apiFile, '-f', workerFile, 'config', '--format', 'json'], {
         encoding: 'utf8', timeout: 10000, env: {PATH:process.env.PATH, NS_DEMO_STATE:workspace,
-          NS_SOURCE_COMMIT:'a'.repeat(40), NS_DEPLOY_COMMIT:'b'.repeat(40)}
+          NS_SOURCE_COMMIT:'a'.repeat(40), NS_DEPLOY_COMMIT:'b'.repeat(40), NS_TRUST_PROXY:'10.0.0.0/8'}
       }));
       const { services } = config;
       staticOwnership.validateCompose(config, selected);

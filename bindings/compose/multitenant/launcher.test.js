@@ -7,7 +7,9 @@ test('selected launcher applies the same two fixed-roster overlays and starts ev
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rt-launch-'));
   try {
     const state=path.join(dir,'state');fs.mkdirSync(state);const bin=path.join(dir,'bin');fs.mkdirSync(bin);
-    for(const file of ['demo.sh','realtime-workers.js','evaluator-workers.js','project.js'])fs.copyFileSync(path.join(__dirname,file),path.join(dir,file));
+    for(const file of ['demo.sh','project.js'])fs.copyFileSync(path.join(__dirname,file),path.join(dir,file));
+    // The worker rosters load core's slice rule (../../lib) and their siblings; links keep those paths resolving from the real location.
+    for(const file of ['realtime-workers.js','evaluator-workers.js'])fs.symlinkSync(path.join(__dirname,file),path.join(dir,file));
     fs.writeFileSync(path.join(dir,'.env'),'NS_DEMO_STATE='+state+'\nNS_API_REPLICAS=2\nNS_REALTIME_WORKERS=2\nNS_EVALUATOR_WORKERS=2\n');
     for(const file of ['compose.replicas.yaml','compose.realtime.yaml','compose.evaluator.yaml'])fs.writeFileSync(path.join(state,file),'');
     const record=path.join(dir,'argv.jsonl');
